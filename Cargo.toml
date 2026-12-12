@@ -1,12 +1,13 @@
 [package]
 name = "olzi-media-helper"
-version = "0.3.1-beta.1"
+version = "0.3.1-beta.2"
 edition = "2024"
 publish = false
 license-file = "LICENSE"
 
 [dependencies]
 axum = "0.8"
+base64 = "0.23"
 dirs = "6"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.3"

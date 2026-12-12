@@ -60,6 +60,7 @@ impl Work {
         !self.status.busy() && Arc::strong_count(&self.streams) == 1
     }
 
+    #[cfg(any(windows, test))]
     fn can_update(&self) -> bool {
         self.can_exit() && self.file.is_none() && self.analysis.is_none() && !self.stopping
     }
@@ -219,12 +220,24 @@ async fn authorized(app: &App, headers: &HeaderMap) -> bool {
 #[derive(Deserialize)]
 struct InspectRequest {
     url: String,
+    #[serde(default)]
+    preview: bool,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Inspection {
+    Legacy(Vec<media::Profile>),
+    Detailed {
+        profiles: Vec<media::Profile>,
+        preview: media::Preview,
+    },
 }
 
 async fn inspect(
     State(app): State<Shared>,
     Json(data): Json<InspectRequest>,
-) -> ApiResult<Vec<media::Profile>> {
+) -> ApiResult<Inspection> {
     let url = source::parse(&data.url).ok_or(ApiError(StatusCode::BAD_REQUEST, "invalidLink"))?;
     let (cancel, cancelled) = oneshot::channel();
     {
@@ -242,7 +255,7 @@ async fn inspect(
     tokio::spawn(async move {
         let result = tokio::select! {
             _ = cancelled => Err("cancelled"),
-            result = tokio::time::timeout(Duration::from_secs(90), app.engines.inspect(url)) => {
+            result = tokio::time::timeout(Duration::from_secs(90), app.engines.inspect(url, data.preview)) => {
                 result.unwrap_or(Err("timeout"))
             }
         };
@@ -251,10 +264,13 @@ async fn inspect(
         work.cancel = None;
         work.status = JobStatus::Idle;
         match result {
-            Ok(analysis) => {
+            Ok((analysis, preview)) => {
                 let profiles = analysis.profiles.clone();
                 work.analysis = Some(analysis);
-                Ok(Json(profiles))
+                Ok(Json(match preview {
+                    Some(preview) => Inspection::Detailed { profiles, preview },
+                    None => Inspection::Legacy(profiles),
+                }))
             }
             Err(code) => Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, code)),
         }
