@@ -4,7 +4,7 @@
 
 olzi Media Helper is the desktop companion for **olzi Super Duper Tool Box**. It uses your internet connection to download public videos and processes them on your computer. You can save a video as MP4 or extract its audio as MP3.
 
-**Current version · 0.3.1-beta.1**
+**Current version · 0.3.1-beta.2**
 
 **First planned stable release · 1.0.0**
 
@@ -17,6 +17,8 @@ The [prereleases page](https://github.com/OlziYT/olzi-media-helper/releases) lis
 The toolbox page communicates with the companion over a local connection. The companion contacts the media platform directly and prepares the file on your computer. It can save the result to your Downloads folder or hand it to your browser through a short-lived, single-use link.
 
 ## Where to review the code
+
+When the toolbox requests a preview, the companion retrieves the cover image from the media platform on your device. It sends a short title, creator, duration and a limited-size image to the connected page when available. Missing artwork does not prevent downloading. Older clients still receive the original list of formats.
 
 | What to check | Files |
 | --- | --- |

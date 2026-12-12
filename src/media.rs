@@ -1,4 +1,5 @@
 use crate::source;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::sync::Arc;
 use std::{
@@ -83,6 +84,36 @@ struct Metadata {
     extractor_key: Option<String>,
     formats: Option<Vec<Format>>,
     live_status: Option<String>,
+    title: Option<String>,
+    uploader: Option<String>,
+    duration: Option<f64>,
+}
+
+#[derive(Serialize)]
+pub struct Preview {
+    title: Option<String>,
+    uploader: Option<String>,
+    duration: Option<u64>,
+    thumbnail: Option<String>,
+}
+
+fn caption(text: Option<String>, max: usize) -> Option<String> {
+    text.map(|s| s.chars().take(max).collect::<String>())
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+}
+
+fn image_data(bytes: &[u8]) -> Option<String> {
+    let kind = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "jpeg"
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "webp"
+    } else {
+        return None;
+    };
+    Some(format!("data:image/{kind};base64,{}", STANDARD.encode(bytes)))
 }
 
 #[derive(Deserialize)]
@@ -168,7 +199,11 @@ impl Engines {
         command
     }
 
-    pub async fn inspect(&self, source: source::Source) -> MediaResult<Analysis> {
+    pub async fn inspect(
+        &self,
+        source: source::Source,
+        preview: bool,
+    ) -> MediaResult<(Analysis, Option<Preview>)> {
         let info = run(self.yt_dlp().args([
             "--dump-single-json",
             "--playlist-end",
@@ -203,18 +238,63 @@ impl Engines {
         if profiles.is_empty() {
             return Err("noFormats");
         }
-        Ok(Analysis {
+        let preview = if preview {
+            Some(Preview {
+                title: caption(metadata.title, 180),
+                uploader: caption(metadata.uploader, 80),
+                duration: metadata.duration
+                    .filter(|n| *n > 0.0 && *n < 864000.0)
+                    .map(|n| n.round() as u64),
+                thumbnail: tokio::time::timeout(Duration::from_secs(6), self.thumbnail(&info))
+                    .await
+                    .ok()
+                    .flatten(),
+            })
+        } else {
+            None
+        };
+        let analysis = Analysis {
             info: info.into(),
             filename: format!("{}-{id}", source.platform),
             profiles,
             created: Instant::now(),
-        })
+        };
+        Ok((analysis, preview))
+    }
+
+    // Keep signed image URLs inside the companion. Missing artwork never blocks a download.
+    async fn thumbnail(&self, info: &[u8]) -> Option<String> {
+        use tokio::io::AsyncReadExt;
+        const LIMIT: u64 = 512 * 1024;
+        let temp = tempfile::tempdir().ok()?;
+        let mut command = self.yt_dlp();
+        command.current_dir(temp.path()).args([
+            "--quiet", "--skip-download", "--write-thumbnail", "--retries", "0",
+            "--socket-timeout", "4",
+            "--output", "thumbnail:preview.%(ext)s",
+        ]);
+        Self::from_manifest(command, info).await.ok()?;
+        let mut entries = tokio::fs::read_dir(temp.path()).await.ok()?;
+        while let Some(entry) = entries.next_entry().await.ok()? {
+            if !entry.file_name().to_str()?.starts_with("preview.")
+                || !entry.file_type().await.ok()?.is_file()
+            {
+                continue;
+            }
+            let file = tokio::fs::File::open(entry.path()).await.ok()?;
+            let mut bytes = Vec::new();
+            file.take(LIMIT + 1).read_to_end(&mut bytes).await.ok()?;
+            if bytes.len() as u64 <= LIMIT {
+                return image_data(&bytes);
+            }
+        }
+        None
     }
 
     async fn fetch(&self, analysis: &Analysis, format: &str, path: &Path) -> MediaResult<()> {
         // Reuse the inspected manifest via stdin. No signed CDN URLs in files or process arguments.
-        let mut child = self
-            .yt_dlp()
+        let mut command = self.yt_dlp();
+        command
             .args([
                 "--quiet",
                 "--no-progress",
@@ -224,7 +304,12 @@ impl Engines {
                 format,
                 "-o",
             ])
-            .arg(path)
+            .arg(path);
+        Self::from_manifest(command, &analysis.info).await
+    }
+
+    async fn from_manifest(mut command: Command, info: &[u8]) -> MediaResult<()> {
+        let mut child = command
             .args(["--load-info-json", "-"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
@@ -232,10 +317,7 @@ impl Engines {
             .spawn()
             .map_err(|_| "engine")?;
         let mut input = child.stdin.take().ok_or("engine")?;
-        input
-            .write_all(&analysis.info)
-            .await
-            .map_err(|_| "engine")?;
+        input.write_all(info).await.map_err(|_| "engine")?;
         drop(input);
         check_output(child.wait_with_output().await.map_err(|_| "engine")?).map(|_| ())
     }
@@ -528,6 +610,15 @@ async fn json<T: DeserializeOwned>(command: &mut Command) -> MediaResult<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_accepts_only_raster_data_and_short_plain_captions() {
+        assert!(image_data(b"<svg onload='alert()'/>").is_none());
+        assert!(image_data(b"https://example.org").is_none());
+        assert!(image_data(b"RIFF....WEBP").unwrap().starts_with("data:image/webp;base64,"));
+        assert_eq!(caption(Some("  A\n  B  C".into()), 7).as_deref(), Some("A B"));
+        assert_eq!(caption(Some("  ".into()), 10), None);
+    }
 
     #[test]
     fn silent_reels_never_offer_an_audio_track() {
