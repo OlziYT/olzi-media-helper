@@ -302,6 +302,53 @@ pub fn record_check(preview: bool, policy: Updates) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn native_dialog_handles_translation_and_update_controls() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+        // Use the real dialog resource without showing a window, saving settings
+        // or changing Windows startup. No installer or desktop session required.
+        STATE.set(Some(Dialog { preview: true, signed: false, dark: false, language: 1 }));
+        unsafe {
+            let hwnd = CreateDialogParamW(
+                GetModuleHandleW(null()), 101usize as _, null_mut(), Some(procedure), 0,
+            );
+            assert!(!hwnd.is_null(), "{}", io::Error::last_os_error());
+            let text = |id| {
+                let mut buf = [0u16; 512];
+                let len = GetDlgItemTextW(hwnd, id, buf.as_mut_ptr(), buf.len() as i32);
+                String::from_utf16_lossy(&buf[..len as usize])
+            };
+            let enabled = |id| IsWindowEnabled(GetDlgItem(hwnd, id)) != 0;
+            assert_eq!(text(102), env!("CARGO_PKG_VERSION"));
+            assert!(enabled(STARTUP) && enabled(BETA));
+            assert!(!enabled(AUTO) && !enabled(FREQUENCY));
+            assert_eq!(SendDlgItemMessageW(hwnd, LANGUAGE, CB_GETCOUNT, 0, 0), LANGS.len() as isize);
+            assert_eq!(SendDlgItemMessageW(hwnd, FREQUENCY, CB_GETCOUNT, 0, 0), HOURS.len() as isize);
+            SendDlgItemMessageW(hwnd, FREQUENCY, CB_SETCURSEL, 2, 0);
+            for language in 1..LANGS.len() {
+                SendDlgItemMessageW(hwnd, LANGUAGE, CB_SETCURSEL, language, 0);
+                let event = LANGUAGE as usize | ((CBN_SELCHANGE as usize) << 16);
+                SendMessageW(hwnd, WM_COMMAND, event, GetDlgItem(hwnd, LANGUAGE) as isize);
+                for (id, name) in [(STARTUP, "login"), (AUTO, "update"), (108, "unavailable"),
+                    (BETA, "beta"), (IDOK, "save"), (IDCANCEL, "cancel")] {
+                    assert_eq!(text(id), label(language, name));
+                }
+                assert_eq!(SendDlgItemMessageW(hwnd, FREQUENCY, CB_GETCURSEL, 0, 0), 2);
+            }
+            let mut dialog = STATE.get().unwrap();
+            dialog.signed = true;
+            for checked in [true, false] {
+                CheckDlgButton(hwnd, AUTO, checked.into());
+                dialog.controls(hwnd);
+                assert!(enabled(AUTO));
+                assert_eq!(enabled(FREQUENCY), checked);
+            }
+            assert_ne!(DestroyWindow(hwnd), 0);
+        }
+        STATE.set(None);
+        WINDOW.store(null_mut(), Ordering::Release);
+    }
+
+    #[test]
     fn settings_guard_prevents_exit_and_update() {
         let mut work = crate::Work::default();
         assert!(work.can_update());

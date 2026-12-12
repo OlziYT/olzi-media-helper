@@ -63,7 +63,11 @@ pub fn start(app: Shared, url: String) -> io::Result<Tray> {
             };
             let tip = wide(concat!("olzi Media Helper · ",env!("CARGO_PKG_VERSION")));
             tray.szTip[..tip.len()].copy_from_slice(&tip);
-            Shell_NotifyIconW(NIM_ADD, &tray);
+            if tray.hIcon.is_null() || Shell_NotifyIconW(NIM_ADD, &tray) == 0 {
+                if !tray.hIcon.is_null() { DestroyIcon(tray.hIcon); }
+                DestroyWindow(hwnd);
+                return;
+            }
             let restart = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
             TASKBAR.store(restart, std::sync::atomic::Ordering::Relaxed);
             let _ = send.send(Tray(hwnd as usize));
@@ -125,9 +129,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
-unsafe fn menu(hwnd: HWND, language: usize) -> u32 {
+unsafe fn build_menu(language: usize) -> HMENU {
     unsafe {
         let menu = CreatePopupMenu();
+        if menu.is_null() { return menu; }
         let labels = ["settings", "open", "quit"].map(|key| settings::label(language, key));
         for (index, label) in labels.iter().enumerate() {
             if index == 2 {
@@ -135,6 +140,14 @@ unsafe fn menu(hwnd: HWND, language: usize) -> u32 {
             }
             AppendMenuW(menu, MF_STRING, index + 1, wide(label).as_ptr());
         }
+        menu
+    }
+}
+
+unsafe fn menu(hwnd: HWND, language: usize) -> u32 {
+    unsafe {
+        let menu = build_menu(language);
+        if menu.is_null() { return 0; }
         let mut pt = windows_sys::Win32::Foundation::POINT::default();
         GetCursorPos(&mut pt);
         SetForegroundWindow(hwnd);
@@ -150,5 +163,22 @@ unsafe fn menu(hwnd: HWND, language: usize) -> u32 {
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
         id as u32
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tray_menu_has_localized_commands() {
+    unsafe {
+        let menu = build_menu(2);
+        assert!(!menu.is_null());
+        assert_eq!(GetMenuItemCount(menu), 4);
+        for (index, id, key) in [(0, SETTINGS, "settings"), (1, TOOLBOX, "open"), (3, QUIT, "quit")] {
+            assert_eq!(GetMenuItemID(menu, index), id);
+            let mut buf = [0u16; 128];
+            let len = GetMenuStringW(menu, id, buf.as_mut_ptr(), buf.len() as i32, MF_BYCOMMAND);
+            assert_eq!(String::from_utf16_lossy(&buf[..len as usize]), settings::label(2, key));
+        }
+        DestroyMenu(menu);
     }
 }

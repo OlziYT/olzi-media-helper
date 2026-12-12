@@ -34,7 +34,7 @@ When the toolbox requests a preview, the companion retrieves the cover image fro
 
 ## What GitHub verifies
 
-GitHub Actions runs tests and compiles the companion on Windows, macOS and Linux using the dependencies pinned in `Cargo.lock`. For each push to `main`, a separate job attests to the SHA-256 digests of the three standalone executables. The Linux and macOS jobs also extract and test the portable archives offline.
+GitHub Actions runs tests and compiles the companion on Windows, macOS and Linux using the dependencies pinned in `Cargo.lock`. Windows tests create the native settings dialog and notification menu without saving preferences. Offline checks exercise pairing, reopening, permissions and shutdown on all three platforms using empty media engine fixtures. The Linux and macOS jobs run these checks on the extracted portable archives. For each push to `main`, a separate job attests to the SHA-256 digests of the three standalone executables.
 
 Maintainers can run **Build and verify** on `main` with the draft option selected. This attests the two portable archives and SHA256SUMS and creates a draft prerelease for review. Publishing requires a separate decision. We have yet to establish byte-for-byte reproducible builds.
 
