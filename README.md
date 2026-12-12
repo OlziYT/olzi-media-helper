@@ -8,7 +8,7 @@ olzi Media Helper is the desktop companion for **olzi Super Duper Tool Box**. It
 
 **First planned stable release · 1.0.0**
 
-This beta is available for source review only. Installer builds and automatic updates are disabled while we investigate a [Windows antivirus alert](SECURITY.md). No official installer is available. Keep your antivirus protection enabled.
+The [prereleases page](https://github.com/OlziYT/olzi-media-helper/releases) lists portable test builds for Linux x64 and Apple silicon when available. Follow the [verification and offline test guide](BETA.md). Installer builds, Windows downloads and automatic updates are disabled while we investigate a [Windows antivirus alert](SECURITY.md). Keep your antivirus protection enabled.
 
 [Report a problem](https://github.com/OlziYT/olzi-media-helper/issues/new/choose) · [Report a security concern privately](https://github.com/OlziYT/olzi-media-helper/security/advisories/new) · [Reporting guidelines and examples](CONTRIBUTING.md)
 
@@ -30,12 +30,14 @@ The toolbox page communicates with the companion over a local connection. The co
 
 ## What GitHub verifies
 
-GitHub Actions runs tests and compiles the companion on Windows, macOS and Linux using the dependencies pinned in `Cargo.lock`. For each push to `main`, a separate job attests to the SHA-256 digests of the three standalone executables. The downloadable test artifacts contain only checksums.
+GitHub Actions runs tests and compiles the companion on Windows, macOS and Linux using the dependencies pinned in `Cargo.lock`. For each push to `main`, a separate job attests to the SHA-256 digests of the three standalone executables. The Linux and macOS jobs also extract and test the portable archives offline.
 
-These checksums cover the companion executable alone. Any future installer that bundles media engines will need its own checksum and attestation. We have yet to establish byte-for-byte reproducible builds.
+Maintainers can run **Build and verify** on `main` with the draft option selected. This attests the two portable archives and SHA256SUMS and creates a draft prerelease for review. Publishing requires a separate decision. We have yet to establish byte-for-byte reproducible builds.
+
+Dependabot checks Cargo and GitHub Actions weekly. Security fixes are handled separately. All changes require review before merging. [Media engine checks](https://github.com/OlziYT/olzi-media-helper/actions/workflows/engines.yml) compare yt-dlp, Deno and FFmpeg versions daily. Review upstream advisories and verify new checksums before updating the engine lock file.
 
 See the [security policy](SECURITY.md) for what these checks cover and how to report a concern.
 
 ## Rights
 
-© 2026 OlziYT. All rights reserved in the original code. This repository is public for security review. See the [rights notice](NOTICE.md) for details.
+© 2026 OlziYT. All rights reserved. You may review the source and use the official software. Reusing the code requires prior written permission from OlziYT. See the [proprietary license](LICENSE) and [third-party notice](NOTICE.md).

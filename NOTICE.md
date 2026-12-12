@@ -6,4 +6,4 @@ The original code is public so that people can examine how the companion works a
 
 Rights under applicable law and GitHub’s terms, including viewing and forking the repository on GitHub, remain unchanged.
 
-Third-party components retain their own licences. These include the Rust dependencies, yt-dlp, Deno, FFmpeg, FFprobe, NSIS and GitHub Actions. This beta does not redistribute the media engine binaries.
+Third-party components retain their own licenses. These include the Rust dependencies, yt-dlp, Deno, FFmpeg, FFprobe, NSIS and GitHub Actions.
