@@ -39,7 +39,7 @@ try {
   const iterator = lines[Symbol.asyncIterator]()
   await iterator.next()
   const link = (await iterator.next()).value
-  const secret = link?.match(/^http:\/\/127\.0\.0\.1:3000\/fr\/tools\/media-downloads#pair=([a-f0-9]{64})$/)?.[1]
+  const secret = link?.match(/^http:\/\/127\.0\.0\.1:3000\/en\/tools\/media-downloads#pair=([a-f0-9]{64})$/)?.[1]
   assert.ok(secret, 'Missing temporary session')
   const challenge = randomBytes(32).toString('hex')
   const sign = purpose => createHmac('sha256', Buffer.from(secret, 'hex')).update(`${purpose}:${challenge}`).digest('hex')

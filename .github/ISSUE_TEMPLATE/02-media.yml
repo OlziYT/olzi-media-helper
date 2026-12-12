@@ -1,62 +1,62 @@
-name: "Téléchargement ou conversion · Download or conversion"
-description: "Analyse, qualité, audio, vidéo ou enregistrement."
-title: "[Média] "
+name: "Download or conversion"
+description: "Report problems with analysis, quality options, audio, video or saving a file."
+title: "[Media] "
 labels: ["media", "triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        **Ce ticket est public. This issue is public.** Français ou anglais.
-        [Règles et exemples · Examples](https://github.com/OlziYT/olzi-media-helper/blob/main/CONTRIBUTING.md)
-        Pour une alerte antivirus ou une faille, [signalez-la en privé · Report privately](https://github.com/OlziYT/olzi-media-helper/security/advisories/new).
+        **This issue is public.** Leave out media links, file names and personal information.
+        [Read the reporting guidelines and examples](https://github.com/OlziYT/olzi-media-helper/blob/main/CONTRIBUTING.md).
+        [Report security concerns and antivirus alerts privately](https://github.com/OlziYT/olzi-media-helper/security/advisories/new).
   - type: dropdown
     id: step
     attributes:
-      label: "Étape concernée · Affected step"
+      label: "Affected step"
       options:
-        - "Analyse · Analysis"
-        - "Formats et qualité · Formats and quality"
-        - "MP3"
-        - "MP4"
-        - "Enregistrement · Saving"
-        - "Autre · Other"
+        - "Link analysis"
+        - "Formats and quality"
+        - "MP3 audio"
+        - "MP4 video"
+        - "Saving a file"
+        - "Other"
     validations:
       required: true
   - type: input
     id: environment
     attributes:
-      label: "Système, navigateur et version du compagnon · OS, browser and companion version"
-      placeholder: "Windows 11 x64, Firefox, version inconnue / unknown"
+      label: "Operating system, browser and companion version"
+      placeholder: "Windows 11 x64, Firefox, companion version unknown"
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: "Étapes · Steps to reproduce"
+      label: "Steps to reproduce"
       placeholder: |
-        1. Analyser une vidéo publique sur YouTube, sans indiquer le lien ici.
-        2. Sélectionner MP3 puis Télécharger.
+        1. Analyse a public YouTube video. Leave the video link out of this report.
+        2. Select MP3 and click Download.
     validations:
       required: true
   - type: textarea
     id: result
     attributes:
-      label: "Résultat observé et message anonymisé · Actual result and redacted error"
-      placeholder: "La progression s’arrête à la préparation du fichier."
+      label: "Actual result and any error message with personal details removed"
+      placeholder: "The download stops while the companion is preparing the file."
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: "Résultat attendu · Expected result"
+      label: "Expected result"
     validations:
       required: true
   - type: checkboxes
     id: privacy
     attributes:
-      label: "Avant de publier · Before posting"
+      label: "Before posting"
       options:
-        - label: "J’ai recherché un ticket similaire. I checked for duplicates."
+        - label: "I checked for similar issues."
           required: true
-        - label: "J’ai retiré les données privées, les liens, fichiers et journaux. I removed private data, links, files and logs."
+        - label: "I removed personal information, media links, file names and raw logs."
           required: true

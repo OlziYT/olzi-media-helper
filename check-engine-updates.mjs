@@ -43,21 +43,21 @@ const results = await Promise.allSettled(sources.map(async ({ engine, latest, se
   }
   const available = compare(tag, versions[engine]) > 0
   if (available && process.env.GITHUB_ACTIONS === 'true') {
-    console.log(`::warning file=native/media-helper/runtime-lock.json,title=Mise à jour de ${engine}::Version ${tag} disponible. Vérifier les avis de sécurité et tester le paquet avant diffusion.`)
+    console.log(`::warning title=${engine} update available::Version ${tag} is available. Review security advisories and test the package before release.`)
   }
-  return `| ${engine} | ${versions[engine]} | [${tag}](${url}) | ${available ? 'À examiner' : 'Aucune version plus récente'} | [Avis](${security}) |`
+  return `| ${engine} | ${versions[engine]} | [${tag}](${url}) | ${available ? 'Review required' : 'No newer version'} | [Advisories](${security}) |`
 }))
 
 const rows = results.map((result, index) => {
   if (result.status === 'fulfilled') return result.value
   console.error(result.reason.message)
   const { engine, security } = sources[index]
-  return `| ${engine} | ${versions[engine]} | — | Vérification indisponible | [Avis](${security}) |`
+  return `| ${engine} | ${versions[engine]} | — | Check unavailable | [Advisories](${security}) |`
 })
 const report = [
-  '## Versions des moteurs média',
+  '## Media engine versions',
   '',
-  '| Moteur | Version épinglée | Dernière stable | Statut | Sécurité |',
+  '| Engine | Pinned version | Latest stable version | Status | Security |',
   '| --- | --- | --- | --- | --- |',
   ...rows,
   '',

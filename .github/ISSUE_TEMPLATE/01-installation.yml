@@ -1,62 +1,62 @@
-name: "Installation et connexion · Setup and connection"
-description: "Installation, démarrage, détection, réglages ou mise à jour."
-title: "[Installation] "
+name: "Installation and connection"
+description: "Report problems with setup, startup, settings, updates or connecting to the toolbox."
+title: "[Setup] "
 labels: ["installation", "triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        **Ce ticket est public. This issue is public.** Français ou anglais.
-        [Règles et exemples · Examples](https://github.com/OlziYT/olzi-media-helper/blob/main/CONTRIBUTING.md)
-        Pour une alerte antivirus ou une faille, [signalez-la en privé · Report privately](https://github.com/OlziYT/olzi-media-helper/security/advisories/new).
+        **This issue is public.** Leave out media links, file names and personal information.
+        [Read the reporting guidelines and examples](https://github.com/OlziYT/olzi-media-helper/blob/main/CONTRIBUTING.md).
+        [Report security concerns and antivirus alerts privately](https://github.com/OlziYT/olzi-media-helper/security/advisories/new).
   - type: dropdown
     id: step
     attributes:
-      label: "Étape concernée · Affected step"
+      label: "Affected step"
       options:
-        - "Démarrage · Startup"
-        - "Connexion à la page · Connection"
-        - "Réglages · Settings"
-        - "Mise à jour · Update"
         - "Installation"
-        - "Désinstallation · Uninstall"
+        - "Startup"
+        - "Connecting to the toolbox"
+        - "Settings"
+        - "Updates"
+        - "Uninstalling"
     validations:
       required: true
   - type: input
     id: environment
     attributes:
-      label: "Système, navigateur et version du compagnon · OS, browser and companion version"
-      placeholder: "Windows 11 x64, Firefox, version inconnue / unknown"
+      label: "Operating system, browser and companion version"
+      placeholder: "Windows 11 x64, Firefox, companion version unknown"
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: "Étapes · Steps to reproduce"
+      label: "Steps to reproduce"
       placeholder: |
-        1. Ouvrir le compagnon depuis le menu Démarrer.
-        2. Revenir sur la page de téléchargement.
+        1. Open the companion from the Start menu.
+        2. Return to the download page.
     validations:
       required: true
   - type: textarea
     id: result
     attributes:
-      label: "Résultat observé et message anonymisé · Actual result and redacted error"
-      placeholder: "Après une minute, le bouton d’ouverture reste affiché."
+      label: "Actual result and any error message with personal details removed"
+      placeholder: "After one minute, the page still shows the Open companion button."
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: "Résultat attendu · Expected result"
+      label: "Expected result"
     validations:
       required: true
   - type: checkboxes
     id: privacy
     attributes:
-      label: "Avant de publier · Before posting"
+      label: "Before posting"
       options:
-        - label: "J’ai recherché un ticket similaire. I checked for duplicates."
+        - label: "I checked for similar issues."
           required: true
-        - label: "J’ai retiré les données privées, les liens, fichiers et journaux. I removed private data, links, files and logs."
+        - label: "I removed personal information, media links, file names and raw logs."
           required: true

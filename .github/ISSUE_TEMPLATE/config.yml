@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: "Sécurité ou alerte antivirus · Security or antivirus alert"
+  - name: "Security concern or antivirus alert"
     url: https://github.com/OlziYT/olzi-media-helper/security/advisories/new
-    about: "Signalement confidentiel. Report vulnerabilities and unexpected updates privately."
-  - name: "Règles et exemples · Guidelines and examples"
+    about: "Report vulnerabilities, unexpected updates and antivirus alerts privately."
+  - name: "Reporting guidelines and examples"
     url: https://github.com/OlziYT/olzi-media-helper/blob/main/CONTRIBUTING.md
-    about: "Comment décrire un problème sans exposer de données privées."
+    about: "Learn how to describe a problem while keeping personal information private."

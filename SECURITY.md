@@ -1,16 +1,22 @@
-# Sécurité · Security
+# Security policy
 
-**Signaler en privé** via [Report a vulnerability](https://github.com/OlziYT/olzi-media-helper/security/advisories/new). Les issues publiques sont réservées aux problèmes ordinaires. Pour une alerte antivirus, conserver la protection active et indiquer le produit, la version du compagnon, le nom de la détection et l’étape concernée. Ne jamais joindre de binaire, de clé, de jeton, de fichier média ou de journal brut.
+## Report a security concern
 
-**Report privately** using the link above for vulnerabilities, unexpected updates, mismatched checksums and antivirus detections. Include the affected version, platform, impact and redacted steps. Keep antivirus protection enabled.
+[Report a vulnerability privately](https://github.com/OlziYT/olzi-media-helper/security/advisories/new) if you find a vulnerability, an unexpected update, a checksum mismatch or an antivirus detection.
 
-## État de la bêta
+Include the affected version, operating system, impact and steps leading to the issue. For antivirus alerts, include the product and detection name. Keep your antivirus enabled and avoid repeating an installation that triggered an alert.
 
-Aucune version n’est approuvée pour la distribution. Le 12 décembre 2026, Kaspersky a signalé `PDM:Trojan.Win32.Generic` lors d’un test de la prévisualisation Windows 0.3.1. La cause reste indéterminée. Aucun binaire de cette version n’est publié ici.
+Remove personal information first. Do not attach executables, media files, private keys, tokens or raw logs.
 
-## Contrôles de provenance
+## Current status
 
-- Une tâche de compilation avec accès en lecture seule calcule les empreintes. La tâche d’attestation ne récupère que les empreintes de la même exécution sur la branche principale et ne lance aucun code du projet.
-- Les mises à jour Windows sont inactives dans les préversions. Le vérificateur de version stable exige une clé publique intégrée, une signature Ed25519, le canal et la cible attendus, une version supérieure, une date d’expiration valide, une URL officielle, la bonne taille et le bon SHA-256. La clé privée de publication doit rester hors de GitHub Actions et du dépôt.
-- Une future publication devra inclure une attestation portant sur **l’installateur final**, comparée au dépôt, au workflow et au commit approuvés avant signature du manifeste. Les releases immuables empêchent le remplacement d’un fichier après publication. Une attestation de provenance ne garantit pas l’absence de comportement dangereux.
-- Si une clé ou une publication est suspecte, suspendre la distribution. La rotation des clés de confiance déjà intégrées demande une procédure de récupération distincte. Aucune rotation automatique ni signature à seuil n’est revendiquée.
+No build is approved for distribution. On December 12, 2026, Kaspersky reported `PDM:Trojan.Win32.Generic` during a test of the Windows 0.3.1 preview. The cause remains under investigation. This repository does not distribute that executable.
+
+The review beta disables installer packaging and automatic updates. Version 1.0.0 is reserved for the first stable release.
+
+## Build and update safeguards
+
+- **Build provenance.** Read-only jobs compile the companion and calculate its checksums. A separate job receives only the checksums from the same run on the main branch. It does not execute project code.
+- **Update verification.** The Windows release verifier checks an Ed25519 signature against an embedded public key. It checks the channel, platform, version, expiry, official download URL, file size and SHA-256 digest. The private release key must stay outside the repository and GitHub Actions.
+- **Release integrity.** Before signing an update manifest, the maintainer must verify the final installer’s attestation against the approved repository, workflow and commit. Immutable releases protect published files from replacement. A valid attestation establishes provenance but cannot guarantee that software is safe.
+- **Recovery.** Distribution must stop if a key or release is suspected of compromise. Replacing an embedded trust key requires a separate recovery procedure. Automatic key rotation and threshold signatures are not implemented.
