@@ -40,6 +40,11 @@ test('release signing binds the official asset, version, expiry, size and digest
     await writeFile(file, 'fixture')
     await assert.rejects(signUpdate(file, '1.2.3', false, url.replace('OlziYT', 'unrelated')), /Invalid release/)
     await assert.rejects(signUpdate(file, '1.2.4', false, url), /Invalid release/)
+    const beta = '1.2.3-beta.2'
+    await signUpdate(file, beta, false, url.replaceAll('1.2.3', beta))
+    const betaManifest = JSON.parse(await readFile(file + '.update.json', 'utf8'))
+    assert.equal(JSON.parse(betaManifest.payload).channel, 'beta')
+    await assert.rejects(signUpdate(file, '1.2.3-beta.0', false, url.replaceAll('1.2.3', '1.2.3-beta.0')), /Invalid release/)
     await signUpdate(file, '1.2.3', false, url)
     const { payload, signature } = JSON.parse(await readFile(file + '.update.json', 'utf8'))
     const check = value => verify(null, Buffer.from(value), publicKey, Buffer.from(signature, 'hex'))
@@ -58,4 +63,24 @@ test('release signing binds the official asset, version, expiry, size and digest
     }
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('the seven settings translations and Windows shell resources are complete', async () => {
+  const labels = JSON.parse(await readFile(join(root, 'packaging/languages.json'), 'utf8'))
+  assert.deepEqual(Object.keys(labels).sort(), ['de', 'en', 'es', 'fr', 'id', 'it', 'pt'])
+  for (const language of Object.values(labels)) {
+    assert.deepEqual(Object.keys(language).sort(), Object.keys(labels.en).sort())
+    for (const value of Object.values(language)) assert.ok(value.trim())
+  }
+  const icon = await readFile(join(root, 'packaging/olzi.ico'))
+  assert.equal(icon.readUInt16LE(2), 1)
+  const sizes = Array.from({ length: icon.readUInt16LE(4) }, (_, index) => {
+    const start = 6 + 16 * index
+    assert.ok(icon.readUInt32LE(start + 12) + icon.readUInt32LE(start + 8) <= icon.length)
+    return icon[start] || 256
+  })
+  assert.deepEqual(sizes, [16, 20, 24, 32, 40, 48, 64, 128, 256])
+  const script = await readFile(join(root, 'packaging/windows.nsi'), 'utf8')
+  assert.match(script, /ExecWait .*olzi-media-helper\.exe" \$\{SETTINGS\}/)
+  assert.doesNotMatch(script, /File .*olzi-media-settings\.exe|SETTINGS_ONLY/)
 })

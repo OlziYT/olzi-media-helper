@@ -103,12 +103,10 @@ async function windows() {
   const installer = join(stage, basename(artifact))
   const flags = [
     ...(local ? ['/DLOCAL_PREVIEW'] : []),
-    ...((local ? process.env.OLZI_PREVIEW_KEY : process.env.OLZI_RELEASE_KEY) ? ['/DSIGNED_UPDATES'] : []),
     `/DPACKAGE_PAYLOAD=${stage}`,
     `/DPACKAGE_VERSION=${version}`,
   ]
   const script = join(root, 'packaging', 'windows.nsi')
-  execFileSync('makensis', [...flags, '/DSETTINGS_ONLY', `/DPACKAGE_OUTPUT=${join(stage, 'olzi-media-settings.exe')}`, script], { stdio: 'inherit' })
   execFileSync('makensis', [...flags, `/DPACKAGE_OUTPUT=${installer}`, script], { stdio: 'inherit' })
   await rename(installer, artifact)
   if (local) {

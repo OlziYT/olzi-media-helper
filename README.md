@@ -2,9 +2,11 @@
 
 [![Build and verify](https://github.com/OlziYT/olzi-media-helper/actions/workflows/verify.yml/badge.svg)](https://github.com/OlziYT/olzi-media-helper/actions/workflows/verify.yml)
 
-olzi Media Helper is the desktop companion for **olzi Super Duper Tool Box**. It uses your internet connection to download public videos and processes them on your computer. You can save a video as MP4 or extract its audio as MP3.
+olzi Media Helper is the desktop companion for **olzi Super Duper Tool Box**. It uses your internet connection to download public videos and processes them on your computer. You can save a video as MP4 or extract its audio as MP3. The development version also offers 24-bit WAV and FLAC.
 
-**Current version · 0.3.1-beta.2**
+**Development version · 0.3.1-beta.3**
+
+The Windows source now includes a native settings dialog, a notification area menu and seven languages. The dialog opens on demand. Startup is optional. This prerelease disables automatic installation of updates. The Windows build is for verification only.
 
 **First planned stable release · 1.0.0**
 
@@ -25,7 +27,7 @@ When the toolbox requests a preview, the companion retrieves the cover image fro
 | Local connection, access checks and shutdown | [main.rs](src/main.rs) |
 | Supported links and media processing | [source.rs](src/source.rs), [media.rs](src/media.rs) |
 | Temporary files and browser downloads | [transfer.rs](src/transfer.rs) |
-| Windows startup and preferences | [windows.nsi](packaging/windows.nsi), [desktop.rs](src/desktop.rs) |
+| Windows startup and preferences | [windows.nsi](packaging/windows.nsi), [desktop.rs](src/desktop.rs), [settings.rs](src/settings.rs), [settings.rc](packaging/settings.rc) |
 | Update signatures and verification | [update.rs](src/update.rs), [windows-update.mjs](windows-update.mjs) |
 | Media engine sources, versions and checksums | [runtime-lock.json](runtime-lock.json), [prepare-engines.mjs](prepare-engines.mjs) |
 | Build and provenance checks | [verify.yml](.github/workflows/verify.yml) |

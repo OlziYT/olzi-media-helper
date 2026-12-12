@@ -10,6 +10,8 @@ use std::{
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+pub const AUDIO_FORMATS: [&str; 3] = ["mp3", "wav", "flac"];
+
 const ANALYSIS_LIMIT: Duration = Duration::from_secs(5 * 60);
 type MediaResult<T> = Result<T, &'static str>;
 
@@ -72,6 +74,7 @@ pub struct Profile {
 enum Source {
     Audio(String),
     Combined(String),
+    Progressive(String),
     Silent(String),
     Separate { video: String, audio: String },
 }
@@ -192,7 +195,7 @@ impl Engines {
                 "--retries",
                 "2",
                 "--use-extractors",
-                "youtube$,instagram$,tiktok$,tiktokvm$",
+                "youtube$,instagram$,tiktok$,tiktokvm$,twitter$,vimeo$",
                 "--js-runtimes",
             ])
             .arg(format!("deno:{}", self.deno.display()));
@@ -228,9 +231,10 @@ impl Engines {
             .id
             .filter(|id| source::valid_id(id))
             .ok_or("unavailable")?;
+        let extractor = if source.platform == "X" { "Twitter" } else { source.platform };
         if !metadata
             .extractor_key
-            .is_some_and(|key| key.eq_ignore_ascii_case(source.platform))
+            .is_some_and(|key| key.eq_ignore_ascii_case(extractor))
         {
             return Err("unavailable");
         }
@@ -343,7 +347,14 @@ impl Engines {
         match &profile.source {
             Source::Audio(format) => {
                 self.fetch(analysis, format, &first).await?;
-                ffmpeg.args(["-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-q:a", "2"]);
+                ffmpeg.args(["-map", "0:a:0", "-vn", "-map_metadata", "-1", "-map_chapters", "-1"]);
+                // Encode directly from the selected source. Keep its sample rate and channels.
+                match profile.kind {
+                    "mp3" => ffmpeg.args(["-c:a", "libmp3lame", "-q:a", "2"]),
+                    "wav" => ffmpeg.args(["-c:a", "pcm_s24le", "-rf64", "auto"]),
+                    "flac" => ffmpeg.args(["-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"]),
+                    _ => return Err("noFormats"),
+                };
             }
             Source::Silent(format) => {
                 self.fetch(analysis, format, &first).await?;
@@ -357,13 +368,14 @@ impl Engines {
                     "+faststart",
                 ]);
             }
-            Source::Combined(format) => {
+            Source::Combined(format) | Source::Progressive(format) => {
                 self.fetch(analysis, format, &first).await?;
+                let audio = if matches!(profile.source, Source::Progressive(_)) { "0:a:0?" } else { "0:a:0" };
                 ffmpeg.args([
                     "-map",
                     "0:v:0",
                     "-map",
-                    "0:a:0",
+                    audio,
                     "-c",
                     "copy",
                     "-movflags",
@@ -410,6 +422,7 @@ impl Engines {
         struct Stream {
             codec_name: String,
             codec_type: String,
+            bits_per_raw_sample: Option<String>,
             width: Option<u32>,
             height: Option<u32>,
         }
@@ -419,7 +432,7 @@ impl Engines {
                     "-v",
                     "error",
                     "-show_entries",
-                    "stream=codec_name,codec_type,width,height",
+                    "stream=codec_name,codec_type,width,height,bits_per_raw_sample",
                     "-of",
                     "json",
                 ])
@@ -437,10 +450,16 @@ impl Engines {
             .iter()
             .find(|stream| stream.codec_type == "video");
         let expected_audio = if profile.silent { None } else { Some("aac") };
+        let audio_matches = audio == expected_audio
+            || (matches!(profile.source, Source::Progressive(_)) && audio.is_none());
         match (profile.kind, video) {
             ("mp3", None) if audio == Some("mp3") => Ok(()),
+            ("wav", None) if audio == Some("pcm_s24le") => Ok(()),
+            ("flac", None) if audio == Some("flac") && probe.streams.iter().any(|s| {
+                s.codec_type == "audio" && s.bits_per_raw_sample.as_deref() == Some("24")
+            }) => Ok(()),
             ("mp4", Some(video))
-                if audio == expected_audio
+                if audio_matches
                     && video.codec_name == "h264"
                     && video.width.is_some_and(|w| {
                         w > 0 && profile.width.is_none_or(|expected| w == expected)
@@ -460,6 +479,16 @@ fn profiles(formats: &[Format], platform: &str) -> Vec<Profile> {
     // TikTok can report the cover dimensions instead of the video dimensions.
     // Its separate music track can be a different length from the actual clip.
     let tiktok = platform == "TikTok";
+    // X and Vimeo may omit codecs on progressive HTTPS files. Only try their
+    // direct MP4 variants. The final file must still pass ffprobe verification.
+    let progressive = |f: &Format| {
+        matches!(platform, "X" | "Vimeo")
+            && f.usable()
+            && f.format_id.starts_with("http-")
+            && f.ext.as_deref() == Some("mp4")
+            && f.vcodec.as_deref().is_none_or(|c| c.starts_with("avc1") || c == "h264")
+            && (f.acodec.is_none() || f.aac() || f.acodec.as_deref() == Some("none"))
+    };
     let mut result = Vec::new();
     let audio = formats.iter().filter(|f| f.usable() && f.audio_only());
     let best_audio = audio.clone().max_by(|a, b| {
@@ -484,11 +513,11 @@ fn profiles(formats: &[Format], platform: &str) -> Vec<Profile> {
     for format in formats.iter().rev().filter(|f| {
         f.usable()
             && f.ext.as_deref() == Some("mp4")
-            && f.vcodec
+            && (progressive(f) || (f.vcodec
                 .as_deref()
                 .is_some_and(|codec| codec.starts_with("avc1") || codec == "h264")
-            && f.width.is_some()
-            && f.height.is_some()
+                && f.width.is_some()
+                && f.height.is_some()))
     }) {
         let (width, height, fps) = if tiktok {
             (None, None, None)
@@ -500,7 +529,9 @@ fn profiles(formats: &[Format], platform: &str) -> Vec<Profile> {
         }) {
             continue;
         }
-        let source = if format.aac() {
+        let source = if progressive(format) && format.acodec.is_none() {
+            Source::Progressive(format.format_id.clone())
+        } else if format.aac() {
             Source::Combined(format.format_id.clone())
         } else if let Some(audio) = best_aac {
             Source::Separate {
@@ -526,18 +557,19 @@ fn profiles(formats: &[Format], platform: &str) -> Vec<Profile> {
     let audio_track = if tiktok {
         combined
     } else {
-        best_audio.or(combined)
+        best_audio.or(combined).or_else(|| formats.iter().rev().find(|f| progressive(f) && f.acodec.is_none()))
     };
     if let Some(format) = audio_track {
-        result.push(Profile {
-            id: "audio".into(),
-            kind: "mp3",
+        result.extend(AUDIO_FORMATS.map(|kind| Profile {
+            // Older clients still select the MP3 profile by its original ID.
+            id: if kind == "mp3" { "audio".into() } else { format!("audio-{kind}") },
+            kind,
             width: None,
             height: None,
             fps: None,
             silent: false,
             source: Source::Audio(format.format_id.clone()),
-        });
+        }));
     }
     result
 }
@@ -581,15 +613,20 @@ fn check_output(output: std::process::Output) -> MediaResult<Vec<u8>> {
     if output.status.success() {
         return Ok(output.stdout);
     }
-    let error = String::from_utf8_lossy(&output.stderr);
-    if error.contains("429")
+    Err(classify_error(&String::from_utf8_lossy(&output.stderr)))
+}
+
+fn classify_error(error: &str) -> &'static str {
+    if error.contains("HTTP Error 403")
+        || error.contains("HTTP Error 429")
+        || error.contains("429 Too Many Requests")
         || error.contains("not a bot")
         || error.contains("IP address is blocked")
         || error.contains("rate-limit")
     {
-        Err("limited")
+        "limited"
     } else if error.contains("Requested format is not available") {
-        Err("analysisExpired")
+        "analysisExpired"
     } else if error.contains("Video unavailable")
         || error.contains("Private video")
         || error.contains("login")
@@ -597,9 +634,9 @@ fn check_output(output: std::process::Output) -> MediaResult<Vec<u8>> {
         || error.contains("private")
         || error.contains("no video")
     {
-        Err("unavailable")
+        "unavailable"
     } else {
-        Err("engine")
+        "engine"
     }
 }
 
@@ -621,6 +658,30 @@ mod tests {
     }
 
     #[test]
+    fn only_known_progressive_extractors_may_omit_codecs() {
+        let formats: Vec<Format> = serde_json::from_str(r#"[
+            {"format_id":"http-832","protocol":"https","ext":"mp4","width":640,"height":360},
+            {"format_id":"http-1000","protocol":"https","ext":"mp4","has_drm":true},
+            {"format_id":"http-123","protocol":"http","ext":"mp4"},
+            {"format_id":"http-1234","protocol":"https","ext":"mp4","vcodec":"vp9"}
+        ]"#).unwrap();
+        for platform in ["Vimeo", "X"] {
+            let options = profiles(&formats, platform);
+            assert_eq!(options.len(), 4);
+            assert!(matches!(&options[0].source, Source::Progressive(id) if id == "http-832"));
+            assert!(matches!(&options[1].source, Source::Audio(id) if id == "http-832"));
+        }
+        assert!(profiles(&formats, "Instagram").is_empty());
+    }
+
+    #[test]
+    fn vimeo_connection_error_is_distinct_from_a_codec_error() {
+        assert_eq!(classify_error("Got HTTP Error 403"), "limited");
+        assert_eq!(classify_error("HTTP Error 429"), "limited");
+        assert_eq!(classify_error("Private video"), "unavailable");
+    }
+
+    #[test]
     fn silent_reels_never_offer_an_audio_track() {
         let formats: Vec<Format> = serde_json::from_str(r#"[{"format_id":"dash-1v","protocol":"https","ext":"mp4","width":720,"height":1280,"vcodec":"avc1.4d401f","acodec":"none"}]"#).unwrap();
         let choices = profiles(&formats, "Instagram");
@@ -629,16 +690,22 @@ mod tests {
     }
 
     #[test]
-    fn tiktok_combined_stream_can_also_supply_mp3() {
+    fn tiktok_audio_exports_share_the_original_combined_stream() {
         let formats: Vec<Format> = serde_json::from_str(r#"[
             {"format_id":"audio","protocol":"https","ext":"m4a","vcodec":"none","acodec":"aac"},
             {"format_id":"h264_540p_1-0","protocol":"https","ext":"mp4","width":576,"height":1024,"vcodec":"h264","acodec":"aac"}
         ]"#).unwrap();
         let choices = profiles(&formats, "TikTok");
-        assert_eq!(choices.len(), 2);
+        assert_eq!(choices.len(), 4);
         assert!(matches!(choices[0].source, Source::Combined(_)));
         assert_eq!(choices[0].width, None);
-        assert!(matches!(&choices[1].source, Source::Audio(id) if id == "h264_540p_1-0"));
+        for (profile, (kind, id)) in choices[1..].iter().zip([
+            ("mp3", "audio"), ("wav", "audio-wav"), ("flac", "audio-flac")
+        ]) {
+            assert_eq!(profile.kind, kind);
+            assert_eq!(profile.id, id);
+            assert!(matches!(&profile.source, Source::Audio(src) if src == "h264_540p_1-0"));
+        }
     }
 
     #[test]
@@ -652,11 +719,11 @@ mod tests {
         ]"#;
         let formats: Vec<Format> = serde_json::from_str(data).unwrap();
         let choices = profiles(&formats, "YouTube");
-        assert_eq!(choices.len(), 2);
+        assert_eq!(choices.len(), 4);
         assert_eq!(choices[0].height, Some(1080));
         assert!(
             matches!(&choices[0].source, Source::Separate { video, audio } if video == "137" && audio == "140")
         );
-        assert!(matches!(&choices[1].source, Source::Audio(format) if format == "251"));
+        assert!(choices[1..].iter().all(|p| matches!(&p.source, Source::Audio(format) if format == "251")));
     }
 }
