@@ -40,4 +40,4 @@ See the [security policy](SECURITY.md) for what these checks cover and how to re
 
 ## Rights
 
-© 2026 OlziYT. All rights reserved in the original code. The [proprietary license](LICENSE) permits security review and evaluation of official betas. Reuse in other projects requires written permission. See the [rights notice](NOTICE.md) for third-party components.
+© 2026 OlziYT. All rights reserved. You may review the source and use the official software. Reusing the code requires prior written permission from OlziYT. See the [proprietary license](LICENSE) and [third-party notice](NOTICE.md).

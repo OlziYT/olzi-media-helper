@@ -22,4 +22,4 @@ This step requires a local toolbox development server at `http://127.0.0.1:3000`
 2. Run `./target/release/olzi-media-helper "<engine directory>" "<existing output directory>"`, replacing both paths.
 3. Open the temporary link printed in your terminal. Keep the link private. Stop the companion with Ctrl+C after testing.
 
-See LICENSE for evaluation rights and THIRD-PARTY.md in the archive for dependency notices. Report security issues privately as described in SECURITY.md.
+See LICENSE for usage rights and THIRD-PARTY.md in the archive for dependency notices. Report security issues privately as described in SECURITY.md.

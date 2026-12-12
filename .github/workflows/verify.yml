@@ -145,7 +145,7 @@ jobs:
           cat > notes.md <<EOF
           **Testing only.** Portable command-line builds for Linux x64 and Apple silicon. No installer, bundled media engines or automatic updates. Windows downloads are suspended pending [antivirus review](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/SECURITY.md).
 
-          [Verification and offline test](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/BETA.md) · [Evaluation license](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/LICENSE) · [Build](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          [Verification and offline test](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/BETA.md) · [License](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/LICENSE) · [Build](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
 
           Source commit $GITHUB_SHA
           EOF
