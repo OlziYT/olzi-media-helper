@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,9 +34,17 @@ async function payload(directory) {
   await copyFile(join(root, 'target', 'release', executable), join(directory, executable))
   await chmod(join(directory, executable), 0o755)
   await copyFile(join(root, 'runtime-lock.json'), join(directory, 'runtime-lock.json'))
+  const lock = JSON.parse(await readFile(join(directory, 'runtime-lock.json'), 'utf8'))
   for (const name of engineNames) {
     const destination = join(directory, 'engines', name)
     await copyFile(join(engineDirectory, name), destination)
+    if (target === 'win32-x64') {
+      const hash = createHash('sha256')
+      for await (const chunk of createReadStream(destination)) hash.update(chunk)
+      if (hash.digest('hex') !== lock.windowsExecutableSha256?.[name]) {
+        throw new Error(`Refusing to package a Windows engine with an unexpected digest: ${name}`)
+      }
+    }
     await chmod(destination, 0o755)
   }
 }

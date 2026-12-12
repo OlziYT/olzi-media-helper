@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, verify } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -25,6 +25,32 @@ test('all upstream downloads use HTTPS and pinned SHA-256 digests', async () => 
       assert.equal(new URL(file.url).protocol, 'https:')
       assert.match(file.sha256, /^[0-9a-f]{64}$/)
     }
+  }
+})
+
+test('Windows rejects a modified engine even when the local checksum file agrees', async () => {
+  const lock = JSON.parse(await readFile(join(root, 'runtime-lock.json'), 'utf8'))
+  const assets = lock.targets['win32-x64']
+  const names = assets.flatMap(asset => Object.keys(asset.files))
+  assert.deepEqual(Object.keys(lock.windowsExecutableSha256).sort(), [...names].sort())
+  for (const name of names) assert.match(lock.windowsExecutableSha256[name], /^[0-9a-f]{64}$/)
+  const hash = data => createHash('sha256').update(data).digest('hex')
+  const dir = await mkdtemp(join(tmpdir(), 'olzi-engine-check-'))
+  try {
+    const cache = join(dir, 'win32-x64-' + hash(JSON.stringify(assets)).slice(0, 16))
+    await mkdir(cache)
+    const name = names[0]
+    await writeFile(join(cache, name), 'fixture')
+    await writeFile(join(cache, 'SHA256.json'), JSON.stringify({ [name]: hash('fixture') }))
+    const child = spawnSync(process.execPath, ['prepare-engines.mjs', 'win32-x64'], {
+      cwd: root, encoding: 'utf8', timeout: 10000,
+      env: { ...process.env, OLZI_MEDIA_ENGINES_DIR: dir },
+    })
+    assert.notEqual(child.status, 0)
+    assert.match(child.stderr, /does not match the repository digest/)
+  }
+  finally {
+    await rm(dir, { recursive: true, force: true })
   }
 })
 

@@ -19,6 +19,12 @@ const bundle = join(bundleRoot, `${target}-${identity}`)
 const stampName = 'SHA256.json'
 const names = assets.flatMap(asset => Object.keys(asset.files))
 
+function assertPinned(name, digest) {
+  if (target === 'win32-x64' && lock.windowsExecutableSha256?.[name] !== digest) {
+    throw new Error(`Windows engine does not match the repository digest: ${name}`)
+  }
+}
+
 async function sha256(path) {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(path)) hash.update(chunk)
@@ -31,7 +37,9 @@ async function checkBundle() {
   })) return false
   const checksums = JSON.parse(await readFile(join(bundle, stampName), 'utf8'))
   for (const name of names) {
-    if (await sha256(join(bundle, name)) !== checksums[name]) {
+    const digest = await sha256(join(bundle, name))
+    assertPinned(name, digest)
+    if (digest !== checksums[name]) {
       throw new Error(`Engine integrity check failed for ${name} in ${bundle}`)
     }
   }
@@ -73,6 +81,7 @@ async function prepare() {
         else await copyFile(archive, path)
         await chmod(path, 0o755)
         checksums[name] = await sha256(path)
+        assertPinned(name, checksums[name])
       }
     }
     await writeFile(join(files, stampName), JSON.stringify(checksums, null, 2) + '\n')
