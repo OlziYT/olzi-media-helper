@@ -1,0 +1,42 @@
+olzi Media Helper Source Review and Beta Evaluation License
+Version 1, December 2026
+
+Copyright (c) 2026 OlziYT. All rights reserved.
+
+1. Scope
+
+This license covers the original source code, documentation and official
+beta binaries of olzi Media Helper owned by OlziYT (the "Software").
+
+2. Limited permission
+
+OlziYT grants you a non-exclusive, non-transferable, royalty-free permission
+to read and inspect the source for security review, make local copies strictly
+necessary for that review, and install and run unmodified official beta
+packages on your own devices solely for evaluation. You may report findings
+in your own words. Keep all notices intact on permitted copies.
+
+3. Restrictions
+
+No other permission is granted. In particular you may not reuse any part of
+the Software in another project, modify it, create derivative works, publish
+or redistribute copies, sublicense it, sell it, or use it to provide a
+commercial product or service without prior written permission from OlziYT.
+This applies to both commercial and non-commercial projects.
+
+4. Other rights
+
+Nothing here restricts rights you have under applicable law or the terms
+governing the hosting platform, including viewing and forking a public
+repository on GitHub under GitHub's terms. Third-party components remain
+subject to their own licenses. This license does not restrict your rights
+in those components or in your own media.
+
+5. Evaluation software
+
+Beta packages are experimental. To the extent permitted by applicable law,
+the Software is provided as is, without warranties of any kind. To the same
+extent, OlziYT is not liable for loss or damage arising from its use.
+
+For permission beyond this license, contact OlziYT through the official
+repository at https://github.com/OlziYT/olzi-media-helper.
