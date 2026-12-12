@@ -38,6 +38,15 @@ jobs:
       - run: cargo test --locked
       - run: node --test audit.test.mjs
       - run: cargo build --release --locked
+      - name: Test Windows pairing, reopening and shutdown offline
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path fixtures | Out-Null
+          foreach ($engine in 'yt-dlp', 'deno', 'ffmpeg', 'ffprobe') {
+            New-Item -ItemType File -Path "fixtures/$engine.exe" | Out-Null
+          }
+          node smoke-test.mjs fixtures
       - name: Test the extracted portable beta offline
         if: runner.os != 'Windows'
         shell: bash

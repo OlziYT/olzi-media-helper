@@ -111,6 +111,7 @@ impl IntoResponse for ApiError {
 #[derive(Deserialize)]
 struct PairRequest {
     challenge: String,
+    proof: Option<String>,
 }
 
 fn mac(secret: &[u8], purpose: &str, challenge: &str) -> Hmac<Sha256> {
@@ -128,12 +129,29 @@ async fn pair(
     if data.challenge.len() != 64 || !data.challenge.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "pairing"));
     }
+    // A window opened from the tray has the launch secret but a fresh nonce.
+    // Keep the original session valid for work already running in another tab.
+    let verified = if let Some(proof) = &data.proof {
+        let valid = proof.len() == 64 && hex::decode(proof).is_ok_and(|bytes| {
+            mac(&app.secret, "client", &data.challenge).verify_slice(&bytes).is_ok()
+        });
+        if !valid {
+            return Err(ApiError(StatusCode::FORBIDDEN, "pairing"));
+        }
+        true
+    } else {
+        false
+    };
     let mut pairing = app.pairing.lock().await;
-    if pairing
-        .as_ref()
-        .is_some_and(|challenge| *challenge != data.challenge)
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "pairing"));
+    if let Some(active) = pairing.as_ref().filter(|active| **active != data.challenge) {
+        if !verified {
+            return Err(ApiError(StatusCode::CONFLICT, "pairing"));
+        }
+        let binding = format!("{}:{active}", data.challenge);
+        let proof = hex::encode(mac(&app.secret, "resume", &binding).finalize().into_bytes());
+        return Ok(Json(serde_json::json!({
+            "protocol": 1, "proof": proof, "sessionChallenge": active
+        })));
     }
     let proof = hex::encode(
         mac(&app.secret, "server", &data.challenge)
