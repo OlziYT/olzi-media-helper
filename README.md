@@ -2,36 +2,40 @@
 
 [![Build and verify](https://github.com/OlziYT/olzi-media-helper/actions/workflows/verify.yml/badge.svg)](https://github.com/OlziYT/olzi-media-helper/actions/workflows/verify.yml)
 
-Compagnon de téléchargement et de conversion locale pour **olzi Super Duper Tool Box**. Ce dépôt permet d’examiner le code Rust, les moteurs utilisés, les scripts d’installation et les contrôles de mise à jour.
+olzi Media Helper is the desktop companion for **olzi Super Duper Tool Box**. It uses your internet connection to download public videos and processes them on your computer. You can save a video as MP4 or extract its audio as MP3.
 
-**Bêta d’audit · Aucun installateur officiel disponible.** Une alerte comportementale Kaspersky a interrompu un test Windows de la version 0.3.1. La cause reste à établir. La création d’installateurs et les mises à jour automatiques sont désactivées dans cette bêta. Conservez votre protection antivirus active.
+**Current version · 0.3.1-beta.1**
 
-[Signaler un problème](https://github.com/OlziYT/olzi-media-helper/issues/new/choose) · [Signaler une faille en privé](https://github.com/OlziYT/olzi-media-helper/security/advisories/new) · [Règles et exemples](CONTRIBUTING.md)
+**First planned stable release · 1.0.0**
 
-## Quoi vérifier dans le code
+This beta is available for source review only. Installer builds and automatic updates are disabled while we investigate a [Windows antivirus alert](SECURITY.md). No official installer is available. Keep your antivirus protection enabled.
 
-| Sujet | Fichiers à consulter |
+[Report a problem](https://github.com/OlziYT/olzi-media-helper/issues/new/choose) · [Report a security concern privately](https://github.com/OlziYT/olzi-media-helper/security/advisories/new) · [Reporting guidelines and examples](CONTRIBUTING.md)
+
+## How it works
+
+The toolbox page communicates with the companion over a local connection. The companion contacts the media platform directly and prepares the file on your computer. It can save the result to your Downloads folder or hand it to your browser through a short-lived, single-use link.
+
+## Where to review the code
+
+| What to check | Files |
 | --- | --- |
-| Connexion à la page, autorisations et arrêt | [main.rs](src/main.rs) |
-| Liens reconnus et formats | [source.rs](src/source.rs), [media.rs](src/media.rs) |
-| Fichier temporaire et lien de retrait à usage unique | [transfer.rs](src/transfer.rs) |
-| Démarrage avec Windows et préférences | [windows.nsi](packaging/windows.nsi), [desktop.rs](src/desktop.rs) |
-| Signature et contrôle des mises à jour | [update.rs](src/update.rs), [windows-update.mjs](windows-update.mjs) |
-| Versions, empreintes et provenance des moteurs | [runtime-lock.json](runtime-lock.json), [prepare-engines.mjs](prepare-engines.mjs) |
-| Compilation et provenance | [verify.yml](.github/workflows/verify.yml) |
+| Local connection, access checks and shutdown | [main.rs](src/main.rs) |
+| Supported links and media processing | [source.rs](src/source.rs), [media.rs](src/media.rs) |
+| Temporary files and browser downloads | [transfer.rs](src/transfer.rs) |
+| Windows startup and preferences | [windows.nsi](packaging/windows.nsi), [desktop.rs](src/desktop.rs) |
+| Update signatures and verification | [update.rs](src/update.rs), [windows-update.mjs](windows-update.mjs) |
+| Media engine sources, versions and checksums | [runtime-lock.json](runtime-lock.json), [prepare-engines.mjs](prepare-engines.mjs) |
+| Build and provenance checks | [verify.yml](.github/workflows/verify.yml) |
 
-Le compagnon écoute sur la boucle locale. Il utilise la connexion de l’appareil pour joindre les plateformes et les serveurs qui hébergent les médias. L’analyse, la conversion et la préparation des fichiers sont locales. Le site et les clés privées ne figurent pas dans ce dépôt.
+## What GitHub verifies
 
-## Ce que GitHub vérifie
+GitHub Actions runs tests and compiles the companion on Windows, macOS and Linux using the dependencies pinned in `Cargo.lock`. For each push to `main`, a separate job attests to the SHA-256 digests of the three standalone executables. The downloadable test artifacts contain only checksums.
 
-Le workflow teste les sources sur Windows, macOS et Linux avec les dépendances de `Cargo.lock`. Sur la branche principale, les empreintes SHA-256 des trois exécutables compilés sans les moteurs sont transmises à une tâche d’attestation distincte. Seules les empreintes sont proposées dans les artefacts de test. Une empreinte de cet exécutable seul ne permet pas de vérifier un futur installateur. La compilation reproductible octet pour octet n’est pas établie.
+These checksums cover the companion executable alone. Any future installer that bundles media engines will need its own checksum and attestation. We have yet to establish byte-for-byte reproducible builds.
 
-Consultez la [politique de sécurité](SECURITY.md) pour les limites de ces vérifications.
+See the [security policy](SECURITY.md) for what these checks cover and how to report a concern.
 
-## English
+## Rights
 
-This is a **source review beta**. No official installer is available. Automatic updates and packaging are disabled pending investigation of a Windows antivirus alert. Please keep security software enabled. Use the [issue forms](https://github.com/OlziYT/olzi-media-helper/issues/new/choose) for ordinary bugs and [private reporting](https://github.com/OlziYT/olzi-media-helper/security/advisories/new) for security concerns.
-
-## Droits
-
-© 2026 OlziYT. Tous droits réservés sur le code original. Code publié pour consultation et audit de sécurité. Aucune licence de réutilisation n’est accordée. Voir [NOTICE.md](NOTICE.md).
+© 2026 OlziYT. All rights reserved in the original code. This repository is public for security review. See the [rights notice](NOTICE.md) for details.

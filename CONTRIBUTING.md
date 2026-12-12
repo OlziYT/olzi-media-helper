@@ -1,30 +1,29 @@
-# Signaler un problème · Reporting an issue
+# Reporting an issue
 
-1. Recherchez un [signalement similaire](https://github.com/OlziYT/olzi-media-helper/issues). Ajoutez des informations utiles au fil existant.
-2. Choisissez [un formulaire](https://github.com/OlziYT/olzi-media-helper/issues/new/choose). Un seul sujet par ticket. Le français et l’anglais sont acceptés.
-3. Donnez la version, le système, les étapes, le résultat attendu et le résultat observé. Si la version est inaccessible, écrivez « inconnue ».
-4. Supprimez les données privées. Les issues sont publiques. Ne partagez aucun lien de vidéo, nom de fichier, chemin personnel, cookie, jeton, journal brut ni capture non masquée.
-5. Pour une alerte antivirus, une faille ou une empreinte inattendue, utilisez [le formulaire privé](https://github.com/OlziYT/olzi-media-helper/security/advisories/new). Ne retentez pas l’installation pour reproduire une alerte.
+## Before posting
 
-### Exemple de bug
+1. [Search existing issues](https://github.com/OlziYT/olzi-media-helper/issues). If you find the same problem, add useful details to the existing thread.
+2. [Choose a form](https://github.com/OlziYT/olzi-media-helper/issues/new/choose) and describe one problem per issue.
+3. Include your operating system, browser, companion version, steps to reproduce, expected result and actual result. Write “unknown” if you cannot find the version.
+4. Remove private data. Issues are public. Leave out video links, file names, personal paths, cookies, tokens, raw logs and unredacted screenshots.
 
-**Windows 11 — la page reste déconnectée après ouverture du compagnon**
+For antivirus alerts, security vulnerabilities or unexpected checksums, [report privately](https://github.com/OlziYT/olzi-media-helper/security/advisories/new). Keep your protection enabled and avoid retrying an installation to reproduce an alert.
 
-- Windows 11 x64, Firefox, version du compagnon inconnue.
-- Ouvrir le compagnon depuis le menu Démarrer, puis revenir à la page de téléchargement.
-- Résultat attendu — le statut passe à « Connecté ».
-- Résultat observé — le bouton d’ouverture reste affiché après une minute, à chaque essai.
+## Example bug report
 
-### Exemple de suggestion
+**Windows 11 — the page stays disconnected after I open the companion**
 
-**Afficher le temps restant avant expiration du fichier**
+- **Environment** — Windows 11 x64, Firefox, companion version unknown.
+- **Steps** — Open the companion from the Start menu, then return to the download page.
+- **Expected** — The page shows “Connected”.
+- **Actual** — The “Open companion” button is still visible after a minute. This happens every time.
 
-Je veux savoir combien de temps je peux encore relancer l’enregistrement sans retraiter la vidéo.
+## Example suggestion
 
-### Échanges
+**Show the time left to save a file**
 
-Restez courtois et factuel. Pas de spam, de harcèlement ou de fichiers exécutables. Les suggestions et signalements sont bienvenus. Ce dépôt de consultation ne sollicite pas de contributions de code externes.
+I want to know how long I can retry saving a file without processing the video again. A countdown next to the save button would help.
 
-### English
+## Community guidelines
 
-Search existing issues first. Use one issue per problem. Include your OS, browser, companion version, reproduction steps, expected and actual behaviour. For example, “Windows 11 and Firefox — the page still shows Open companion one minute after launch.” Never post media links, file names, local paths, cookies, tokens, logs or unredacted screenshots. Report antivirus alerts and suspected vulnerabilities privately. Keep discussions respectful. Please use issues for feedback rather than submitting patches.
+Be respectful and specific. Avoid spam, harassment and executable attachments. We welcome feedback and issue reports. This repository is for source review and does not accept external code contributions.

@@ -26,7 +26,7 @@ use tower_http::cors::CorsLayer;
 type Shared = Arc<App>;
 type ApiResult<T> = Result<Json<T>, ApiError>;
 const HOST: &str = "127.0.0.1:38741";
-const TOOL_PATH: &str = "/fr/tools/media-downloads";
+const TOOL_PATH: &str = "/en/tools/media-downloads";
 const SITE_ORIGIN: &str = "https://tools.olzi.dev";
 const HTTPS_PREVIEW_ORIGIN: &str = "https://127.0.0.1:3443";
 const DEV_ORIGIN: &str = "http://127.0.0.1:3000";
