@@ -1,0 +1,82 @@
+name: Build and verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Audit (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: rustc --version
+      - run: cargo test --locked
+      - run: node --test audit.test.mjs
+      - run: cargo build --release --locked
+      - name: Record the unbundled binary digest without publishing an executable
+        shell: pwsh
+        run: |
+          $bin = 'target/release/olzi-media-helper'
+          if ($IsWindows) { $bin += '.exe' }
+          $hash = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash.ToLowerInvariant()
+          "Source commit $env:GITHUB_SHA" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          "SHA-256 of $bin (no installer or engines)" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          $hash | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          Write-Output $hash
+          "$hash  olzi-media-helper-$env:RUNNER_OS-$env:RUNNER_ARCH" | Set-Content -Encoding ascii digest.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: digest-${{ matrix.os }}
+          path: digest.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  provenance:
+    if: github.event_name == 'push' && github.repository == 'OlziYT/olzi-media-helper' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+      - name: Validate three digests from this run
+        run: |
+          set -euo pipefail
+          cat digests/digest-*/digest.sha256 | tr -d '\r' | sort -k2 > SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 3
+          for os in Windows Linux macOS; do
+            grep -Eq "^[a-f0-9]{64}  olzi-media-helper-$os-(X64|ARM64)$" SHA256SUMS
+          done
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS
+          create-storage-record: false

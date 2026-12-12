@@ -1,0 +1,571 @@
+use crate::source;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::sync::Arc;
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+const ANALYSIS_LIMIT: Duration = Duration::from_secs(5 * 60);
+type MediaResult<T> = Result<T, &'static str>;
+
+pub struct Engines {
+    yt_dlp: PathBuf,
+    deno: PathBuf,
+    ffmpeg: PathBuf,
+    ffprobe: PathBuf,
+    output: PathBuf,
+}
+
+pub struct ReadyFile {
+    pub path: tempfile::TempPath,
+    pub name: String,
+    pub created: Instant,
+}
+
+pub enum Output {
+    Browser(ReadyFile),
+    Disk(String),
+}
+
+#[derive(Clone)]
+pub struct Analysis {
+    info: Arc<[u8]>,
+    filename: String,
+    created: Instant,
+    pub profiles: Vec<Profile>,
+}
+
+impl Analysis {
+    pub fn expired(&self) -> bool {
+        self.created.elapsed() > ANALYSIS_LIMIT
+    }
+
+    pub fn profile(&self, id: &str) -> Option<Profile> {
+        if self.expired() {
+            return None;
+        }
+        self.profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .cloned()
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct Profile {
+    id: String,
+    kind: &'static str,
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<f64>,
+    silent: bool,
+    #[serde(skip)]
+    source: Source,
+}
+
+#[derive(Clone)]
+enum Source {
+    Audio(String),
+    Combined(String),
+    Silent(String),
+    Separate { video: String, audio: String },
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    #[serde(rename = "_type")]
+    entry_type: Option<String>,
+    id: Option<String>,
+    extractor_key: Option<String>,
+    formats: Option<Vec<Format>>,
+    live_status: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Format {
+    format_id: String,
+    protocol: Option<String>,
+    ext: Option<String>,
+    vcodec: Option<String>,
+    acodec: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<f64>,
+    abr: Option<f64>,
+    tbr: Option<f64>,
+    has_drm: Option<serde_json::Value>,
+}
+
+impl Format {
+    fn usable(&self) -> bool {
+        self.protocol.as_deref() == Some("https")
+            && self
+                .has_drm
+                .as_ref()
+                .is_none_or(|value| value.as_bool() == Some(false))
+            && !self.format_id.is_empty()
+            && self
+                .format_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    }
+
+    fn audio_only(&self) -> bool {
+        self.vcodec.as_deref() == Some("none")
+            && self.acodec.as_deref().is_some_and(|codec| codec != "none")
+    }
+
+    fn aac(&self) -> bool {
+        self.acodec
+            .as_deref()
+            .is_some_and(|codec| codec.starts_with("mp4a") || codec == "aac")
+    }
+}
+
+impl Engines {
+    pub fn new(engines: PathBuf, output: PathBuf) -> std::io::Result<Self> {
+        let engines = engines.canonicalize()?;
+        let binary = |name| -> std::io::Result<PathBuf> {
+            let path = engines.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            if !path.is_file() {
+                return Err(std::io::Error::other(format!("Missing engine: {name}")));
+            }
+            Ok(path)
+        };
+        Ok(Self {
+            yt_dlp: binary("yt-dlp")?,
+            deno: binary("deno")?,
+            ffmpeg: binary("ffmpeg")?,
+            ffprobe: binary("ffprobe")?,
+            output: output.canonicalize()?,
+        })
+    }
+
+    fn yt_dlp(&self) -> Command {
+        let mut command = command(&self.yt_dlp);
+        command
+            .args([
+                "--ignore-config",
+                "--no-playlist",
+                "--no-plugin-dirs",
+                "--no-remote-components",
+                "--no-js-runtimes",
+                "--no-cache-dir",
+                "--no-warnings",
+                "--socket-timeout",
+                "15",
+                "--retries",
+                "2",
+                "--use-extractors",
+                "youtube$,instagram$,tiktok$,tiktokvm$",
+                "--js-runtimes",
+            ])
+            .arg(format!("deno:{}", self.deno.display()));
+        command
+    }
+
+    pub async fn inspect(&self, source: source::Source) -> MediaResult<Analysis> {
+        let info = run(self.yt_dlp().args([
+            "--dump-single-json",
+            "--playlist-end",
+            "1",
+            "--",
+            &source.url,
+        ]))
+        .await?;
+        let metadata: Metadata = serde_json::from_slice(&info).map_err(|_| "engine")?;
+        if metadata
+            .entry_type
+            .as_deref()
+            .is_some_and(|kind| kind != "video")
+            || matches!(
+                metadata.live_status.as_deref(),
+                Some("is_live" | "is_upcoming" | "post_live")
+            )
+        {
+            return Err("unavailable");
+        }
+        let id = metadata
+            .id
+            .filter(|id| source::valid_id(id))
+            .ok_or("unavailable")?;
+        if !metadata
+            .extractor_key
+            .is_some_and(|key| key.eq_ignore_ascii_case(source.platform))
+        {
+            return Err("unavailable");
+        }
+        let profiles = profiles(&metadata.formats.ok_or("noFormats")?, source.platform);
+        if profiles.is_empty() {
+            return Err("noFormats");
+        }
+        Ok(Analysis {
+            info: info.into(),
+            filename: format!("{}-{id}", source.platform),
+            profiles,
+            created: Instant::now(),
+        })
+    }
+
+    async fn fetch(&self, analysis: &Analysis, format: &str, path: &Path) -> MediaResult<()> {
+        // Reuse the inspected manifest via stdin. No signed CDN URLs in files or process arguments.
+        let mut child = self
+            .yt_dlp()
+            .args([
+                "--quiet",
+                "--no-progress",
+                "--fixup",
+                "never",
+                "--format",
+                format,
+                "-o",
+            ])
+            .arg(path)
+            .args(["--load-info-json", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|_| "engine")?;
+        let mut input = child.stdin.take().ok_or("engine")?;
+        input
+            .write_all(&analysis.info)
+            .await
+            .map_err(|_| "engine")?;
+        drop(input);
+        check_output(child.wait_with_output().await.map_err(|_| "engine")?).map(|_| ())
+    }
+
+    pub async fn download(
+        &self,
+        analysis: &Analysis,
+        profile: &Profile,
+        browser: bool,
+        processing: impl Future<Output = ()>,
+    ) -> MediaResult<Output> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".olzi-media-");
+        let staging = if browser { builder.tempdir() } else { builder.tempdir_in(&self.output) }
+            .map_err(|_| "disk")?;
+        let first = staging.path().join("source");
+        let second = staging.path().join("audio");
+        let result = staging.path().join(format!("result.{}", profile.kind));
+        let mut ffmpeg = command(&self.ffmpeg);
+        ffmpeg
+            .args(["-nostdin", "-v", "error", "-n", "-i"])
+            .arg(&first);
+        match &profile.source {
+            Source::Audio(format) => {
+                self.fetch(analysis, format, &first).await?;
+                ffmpeg.args(["-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-q:a", "2"]);
+            }
+            Source::Silent(format) => {
+                self.fetch(analysis, format, &first).await?;
+                ffmpeg.args([
+                    "-map",
+                    "0:v:0",
+                    "-an",
+                    "-c:v",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                ]);
+            }
+            Source::Combined(format) => {
+                self.fetch(analysis, format, &first).await?;
+                ffmpeg.args([
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0",
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                ]);
+            }
+            Source::Separate { video, audio } => {
+                self.fetch(analysis, video, &first).await?;
+                self.fetch(analysis, audio, &second).await?;
+                ffmpeg.arg("-i").arg(&second).args([
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0",
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                ]);
+            }
+        }
+        processing.await;
+        run(ffmpeg.arg(&result)).await.map_err(|_| "encode")?;
+        self.verify(profile, &result).await?;
+        if browser {
+            let path = tempfile::NamedTempFile::new().map_err(|_| "disk")?.into_temp_path();
+            std::fs::rename(result, &path).map_err(|_| "disk")?;
+            Ok(Output::Browser(ReadyFile {
+                path,
+                name: format!("{}.{}", analysis.filename, profile.kind),
+                created: Instant::now(),
+            }))
+        } else {
+            publish(&self.output, result, &analysis.filename, profile.kind).map(Output::Disk)
+        }
+    }
+
+    async fn verify(&self, profile: &Profile, path: &Path) -> MediaResult<()> {
+        #[derive(Deserialize)]
+        struct Probe {
+            streams: Vec<Stream>,
+        }
+        #[derive(Deserialize)]
+        struct Stream {
+            codec_name: String,
+            codec_type: String,
+            width: Option<u32>,
+            height: Option<u32>,
+        }
+        let probe: Probe = json(
+            command(&self.ffprobe)
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_name,codec_type,width,height",
+                    "-of",
+                    "json",
+                ])
+                .arg(path),
+        )
+        .await
+        .map_err(|_| "verify")?;
+        let audio = probe
+            .streams
+            .iter()
+            .find(|stream| stream.codec_type == "audio")
+            .map(|stream| stream.codec_name.as_str());
+        let video = probe
+            .streams
+            .iter()
+            .find(|stream| stream.codec_type == "video");
+        let expected_audio = if profile.silent { None } else { Some("aac") };
+        match (profile.kind, video) {
+            ("mp3", None) if audio == Some("mp3") => Ok(()),
+            ("mp4", Some(video))
+                if audio == expected_audio
+                    && video.codec_name == "h264"
+                    && video.width.is_some_and(|w| {
+                        w > 0 && profile.width.is_none_or(|expected| w == expected)
+                    })
+                    && video.height.is_some_and(|h| {
+                        h > 0 && profile.height.is_none_or(|expected| h == expected)
+                    }) =>
+            {
+                Ok(())
+            }
+            _ => Err("verify"),
+        }
+    }
+}
+
+fn profiles(formats: &[Format], platform: &str) -> Vec<Profile> {
+    // TikTok can report the cover dimensions instead of the video dimensions.
+    // Its separate music track can be a different length from the actual clip.
+    let tiktok = platform == "TikTok";
+    let mut result = Vec::new();
+    let audio = formats.iter().filter(|f| f.usable() && f.audio_only());
+    let best_audio = audio.clone().max_by(|a, b| {
+        a.abr
+            .or(a.tbr)
+            .unwrap_or_default()
+            .total_cmp(&b.abr.or(b.tbr).unwrap_or_default())
+    });
+    let best_aac = audio.filter(|f| f.aac()).max_by(|a, b| {
+        a.abr
+            .or(a.tbr)
+            .unwrap_or_default()
+            .total_cmp(&b.abr.or(b.tbr).unwrap_or_default())
+    });
+    let combined = formats
+        .iter()
+        .rev()
+        .find(|f| f.usable() && f.aac() && !f.audio_only());
+    let has_audio = formats
+        .iter()
+        .any(|f| f.acodec.as_deref().is_some_and(|c| c != "none"));
+    for format in formats.iter().rev().filter(|f| {
+        f.usable()
+            && f.ext.as_deref() == Some("mp4")
+            && f.vcodec
+                .as_deref()
+                .is_some_and(|codec| codec.starts_with("avc1") || codec == "h264")
+            && f.width.is_some()
+            && f.height.is_some()
+    }) {
+        let (width, height, fps) = if tiktok {
+            (None, None, None)
+        } else {
+            (format.width, format.height, format.fps)
+        };
+        if result.iter().any(|profile: &Profile| {
+            (profile.width, profile.height, profile.fps) == (width, height, fps)
+        }) {
+            continue;
+        }
+        let source = if format.aac() {
+            Source::Combined(format.format_id.clone())
+        } else if let Some(audio) = best_aac {
+            Source::Separate {
+                video: format.format_id.clone(),
+                audio: audio.format_id.clone(),
+            }
+        } else if !has_audio && format.acodec.as_deref() == Some("none") {
+            Source::Silent(format.format_id.clone())
+        } else {
+            continue;
+        };
+        result.push(Profile {
+            id: format!("video-{}", result.len()),
+            kind: "mp4",
+            width,
+            height,
+            fps,
+            silent: matches!(source, Source::Silent(_)),
+            source,
+        });
+    }
+    result.sort_by_key(|profile| std::cmp::Reverse(profile.height.min(profile.width)));
+    let audio_track = if tiktok {
+        combined
+    } else {
+        best_audio.or(combined)
+    };
+    if let Some(format) = audio_track {
+        result.push(Profile {
+            id: "audio".into(),
+            kind: "mp3",
+            width: None,
+            height: None,
+            fps: None,
+            silent: false,
+            source: Source::Audio(format.format_id.clone()),
+        });
+    }
+    result
+}
+
+fn publish(output: &Path, result: PathBuf, id: &str, extension: &str) -> MediaResult<String> {
+    let mut temporary = tempfile::TempPath::try_from_path(result).map_err(|_| "disk")?;
+    for index in 0..100 {
+        let suffix = if index == 0 {
+            String::new()
+        } else {
+            format!(" ({index})")
+        };
+        let name = format!("{id}{suffix}.{extension}");
+        match temporary.persist_noclobber(output.join(&name)) {
+            Ok(()) => return Ok(name),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                temporary = error.path
+            }
+            Err(_) => return Err("disk"),
+        }
+    }
+    Err("disk")
+}
+
+fn command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW for console-based encoders
+    command
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null());
+    command
+}
+
+async fn run(command: &mut Command) -> MediaResult<Vec<u8>> {
+    let output = command.output().await.map_err(|_| "engine")?;
+    check_output(output)
+}
+
+fn check_output(output: std::process::Output) -> MediaResult<Vec<u8>> {
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    if error.contains("429")
+        || error.contains("not a bot")
+        || error.contains("IP address is blocked")
+        || error.contains("rate-limit")
+    {
+        Err("limited")
+    } else if error.contains("Requested format is not available") {
+        Err("analysisExpired")
+    } else if error.contains("Video unavailable")
+        || error.contains("Private video")
+        || error.contains("login")
+        || error.contains("not available")
+        || error.contains("private")
+        || error.contains("no video")
+    {
+        Err("unavailable")
+    } else {
+        Err("engine")
+    }
+}
+
+async fn json<T: DeserializeOwned>(command: &mut Command) -> MediaResult<T> {
+    serde_json::from_slice(&run(command).await?).map_err(|_| "engine")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_reels_never_offer_an_audio_track() {
+        let formats: Vec<Format> = serde_json::from_str(r#"[{"format_id":"dash-1v","protocol":"https","ext":"mp4","width":720,"height":1280,"vcodec":"avc1.4d401f","acodec":"none"}]"#).unwrap();
+        let choices = profiles(&formats, "Instagram");
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].silent);
+    }
+
+    #[test]
+    fn tiktok_combined_stream_can_also_supply_mp3() {
+        let formats: Vec<Format> = serde_json::from_str(r#"[
+            {"format_id":"audio","protocol":"https","ext":"m4a","vcodec":"none","acodec":"aac"},
+            {"format_id":"h264_540p_1-0","protocol":"https","ext":"mp4","width":576,"height":1024,"vcodec":"h264","acodec":"aac"}
+        ]"#).unwrap();
+        let choices = profiles(&formats, "TikTok");
+        assert_eq!(choices.len(), 2);
+        assert!(matches!(choices[0].source, Source::Combined(_)));
+        assert_eq!(choices[0].width, None);
+        assert!(matches!(&choices[1].source, Source::Audio(id) if id == "h264_540p_1-0"));
+    }
+
+    #[test]
+    fn selects_only_compatible_video_and_separate_audio() {
+        let data = r#"[
+            {"format_id":"140","protocol":"https","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","abr":120},
+            {"format_id":"251","protocol":"https","ext":"webm","vcodec":"none","acodec":"opus","abr":130},
+            {"format_id":"137","protocol":"https","ext":"mp4","width":1920,"height":1080,"vcodec":"avc1.640028","acodec":"none"},
+            {"format_id":"271","protocol":"https","ext":"webm","width":2560,"height":1440,"vcodec":"vp9","acodec":"none"},
+            {"format_id":"drm","protocol":"https","ext":"mp4","width":2560,"height":1440,"vcodec":"avc1","acodec":"none","has_drm":"maybe"}
+        ]"#;
+        let formats: Vec<Format> = serde_json::from_str(data).unwrap();
+        let choices = profiles(&formats, "YouTube");
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].height, Some(1080));
+        assert!(
+            matches!(&choices[0].source, Source::Separate { video, audio } if video == "137" && audio == "140")
+        );
+        assert!(matches!(&choices[1].source, Source::Audio(format) if format == "251"));
+    }
+}

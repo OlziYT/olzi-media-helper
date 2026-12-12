@@ -1,0 +1,27 @@
+[package]
+name = "olzi-media-helper"
+version = "0.3.2-beta.1"
+edition = "2024"
+publish = false
+license = "LicenseRef-All-Rights-Reserved"
+
+[dependencies]
+axum = "0.8"
+dirs = "6"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.3"
+hex = "0.4"
+hmac = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http = { version = "0.6", features = ["cors"] }
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Globalization"] }

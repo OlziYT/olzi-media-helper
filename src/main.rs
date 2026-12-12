@@ -1,0 +1,488 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod desktop;
+mod media;
+mod source;
+mod transfer;
+#[cfg(windows)]
+mod update;
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::sync::{Mutex, oneshot};
+use tower_http::cors::CorsLayer;
+
+type Shared = Arc<App>;
+type ApiResult<T> = Result<Json<T>, ApiError>;
+const HOST: &str = "127.0.0.1:38741";
+const TOOL_PATH: &str = "/fr/tools/media-downloads";
+const SITE_ORIGIN: &str = "https://tools.olzi.dev";
+const HTTPS_PREVIEW_ORIGIN: &str = "https://127.0.0.1:3443";
+const DEV_ORIGIN: &str = "http://127.0.0.1:3000";
+const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+struct App {
+    origin: HeaderValue,
+    local_desktop: bool,
+    resident: bool,
+    secret: [u8; 32],
+    pairing: Mutex<Option<String>>,
+    engines: media::Engines,
+    work: Mutex<Work>,
+    stop: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct Work {
+    streams: Arc<()>,
+    last_activity: Option<std::time::Instant>,
+    stopping: bool,
+    analysis: Option<media::Analysis>,
+    status: JobStatus,
+    cancel: Option<oneshot::Sender<()>>,
+    file: Option<Arc<media::ReadyFile>>,
+    ticket: Option<(String, std::time::Instant)>,
+}
+
+impl Work {
+    fn can_exit(&self) -> bool {
+        !self.status.busy() && Arc::strong_count(&self.streams) == 1
+    }
+
+    fn can_update(&self) -> bool {
+        self.can_exit() && self.file.is_none() && self.analysis.is_none() && !self.stopping
+    }
+}
+
+#[derive(Default, Clone, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+enum JobStatus {
+    #[default]
+    Idle,
+    Analyzing,
+    Downloading,
+    Processing,
+    Ready {
+        name: String,
+    },
+    Done {
+        name: String,
+    },
+    Failed {
+        code: &'static str,
+    },
+    Cancelled,
+}
+
+impl JobStatus {
+    fn busy(&self) -> bool {
+        matches!(self, Self::Analyzing | Self::Downloading | Self::Processing)
+    }
+}
+
+struct ApiError(StatusCode, &'static str);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({ "code": self.1 }))).into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct PairRequest {
+    challenge: String,
+}
+
+fn mac(secret: &[u8], purpose: &str, challenge: &str) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts any key length");
+    mac.update(purpose.as_bytes());
+    mac.update(b":");
+    mac.update(challenge.as_bytes());
+    mac
+}
+
+async fn pair(
+    State(app): State<Shared>,
+    Json(data): Json<PairRequest>,
+) -> ApiResult<serde_json::Value> {
+    if data.challenge.len() != 64 || !data.challenge.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "pairing"));
+    }
+    let mut pairing = app.pairing.lock().await;
+    if pairing
+        .as_ref()
+        .is_some_and(|challenge| *challenge != data.challenge)
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "pairing"));
+    }
+    let proof = hex::encode(
+        mac(&app.secret, "server", &data.challenge)
+            .finalize()
+            .into_bytes(),
+    );
+    *pairing = Some(data.challenge);
+    Ok(Json(serde_json::json!({ "protocol": 1, "proof": proof })))
+}
+
+async fn info(State(app): State<Shared>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"), "protocol": 2, "desktop": app.local_desktop
+    }))
+}
+
+// Only the explicitly launched preview can reconnect the exact local dev origin.
+// CLI and public website sessions still require the fragment and HMAC handshake.
+async fn reconnect(
+    State(app): State<Shared>,
+    Json(data): Json<PairRequest>,
+) -> ApiResult<serde_json::Value> {
+    if !app.local_desktop
+        || data.challenge.len() != 64
+        || !data.challenge.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN, "pairing"));
+    }
+    let mut pairing = app.pairing.lock().await;
+    let challenge = pairing.get_or_insert(data.challenge);
+    let token = hex::encode(
+        mac(&app.secret, "session", challenge)
+            .finalize()
+            .into_bytes(),
+    );
+    Ok(Json(serde_json::json!({ "token": token })))
+}
+
+async fn quit(State(app): State<Shared>) -> StatusCode {
+    let mut work = app.work.lock().await;
+    if !work.can_exit() {
+        return StatusCode::CONFLICT;
+    }
+    work.stopping = true;
+    app.stop.notify_one();
+    StatusCode::NO_CONTENT
+}
+
+async fn protect(State(app): State<Shared>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    if headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        != Some(HOST)
+        || (headers.get(header::ORIGIN) != Some(&app.origin)
+            && !(headers.get(header::ORIGIN).is_none()
+                && request.uri().path().starts_with("/v1/file/")))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let path = request.uri().path();
+    if !matches!(path, "/v1/pair" | "/v1/info" | "/v1/connect")
+        && !path.starts_with("/v1/file/")
+        && !authorized(&app, headers).await
+    {
+        return ApiError(StatusCode::UNAUTHORIZED, "pairing").into_response();
+    }
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn authorized(app: &App, headers: &HeaderMap) -> bool {
+    let Some(token) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|value| value.len() == 64)
+        .and_then(|value| hex::decode(value).ok())
+    else {
+        return false;
+    };
+    app.pairing.lock().await.as_ref().is_some_and(|challenge| {
+        mac(&app.secret, "session", challenge)
+            .verify_slice(&token)
+            .is_ok()
+    })
+}
+
+#[derive(Deserialize)]
+struct InspectRequest {
+    url: String,
+}
+
+async fn inspect(
+    State(app): State<Shared>,
+    Json(data): Json<InspectRequest>,
+) -> ApiResult<Vec<media::Profile>> {
+    let url = source::parse(&data.url).ok_or(ApiError(StatusCode::BAD_REQUEST, "invalidLink"))?;
+    let (cancel, cancelled) = oneshot::channel();
+    {
+        let mut work = app.work.lock().await;
+        if work.stopping || work.status.busy() {
+            return Err(ApiError(StatusCode::CONFLICT, "busy"));
+        }
+        work.analysis = None;
+        work.file = None;
+        work.ticket = None;
+        work.status = JobStatus::Analyzing;
+        work.cancel = Some(cancel);
+    }
+    // Let the work finish and release the slot if the browser disconnects.
+    tokio::spawn(async move {
+        let result = tokio::select! {
+            _ = cancelled => Err("cancelled"),
+            result = tokio::time::timeout(Duration::from_secs(90), app.engines.inspect(url)) => {
+                result.unwrap_or(Err("timeout"))
+            }
+        };
+        let mut work = app.work.lock().await;
+        work.last_activity = Some(std::time::Instant::now());
+        work.cancel = None;
+        work.status = JobStatus::Idle;
+        match result {
+            Ok(analysis) => {
+                let profiles = analysis.profiles.clone();
+                work.analysis = Some(analysis);
+                Ok(Json(profiles))
+            }
+            Err(code) => Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, code)),
+        }
+    })
+    .await
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "engine"))?
+}
+
+#[derive(Deserialize)]
+struct DownloadRequest {
+    profile: String,
+    #[serde(default)]
+    browser: bool,
+}
+
+async fn download(
+    State(app): State<Shared>,
+    Json(data): Json<DownloadRequest>,
+) -> ApiResult<JobStatus> {
+    let (cancel, cancelled) = oneshot::channel();
+    let (analysis, profile) = {
+        let mut work = app.work.lock().await;
+        if work.stopping || work.status.busy() {
+            return Err(ApiError(StatusCode::CONFLICT, "busy"));
+        }
+        let analysis = work
+            .analysis
+            .clone()
+            .ok_or(ApiError(StatusCode::BAD_REQUEST, "analysisExpired"))?;
+        let profile = analysis
+            .profile(&data.profile)
+            .ok_or(ApiError(StatusCode::BAD_REQUEST, "analysisExpired"))?;
+        work.ticket = None;
+        work.file = None;
+        work.status = JobStatus::Downloading;
+        work.cancel = Some(cancel);
+        (analysis, profile)
+    };
+    tokio::spawn(async move {
+        let result = tokio::select! {
+            _ = cancelled => Err("cancelled"),
+            result = tokio::time::timeout(Duration::from_secs(45 * 60), app.engines.download(&analysis, &profile, data.browser, async {
+                app.work.lock().await.status = JobStatus::Processing;
+            })) => result.unwrap_or(Err("timeout")),
+        };
+        let mut work = app.work.lock().await;
+        work.last_activity = Some(std::time::Instant::now());
+        work.cancel = None;
+        work.status = match result {
+            Ok(media::Output::Disk(name)) => JobStatus::Done { name },
+            Ok(media::Output::Browser(file)) => {
+                let name = file.name.clone();
+                work.file = Some(Arc::new(file));
+                JobStatus::Ready { name }
+            }
+            Err("cancelled") => JobStatus::Cancelled,
+            Err(code) => JobStatus::Failed { code },
+        };
+    });
+    Ok(Json(JobStatus::Downloading))
+}
+
+async fn status(State(app): State<Shared>) -> Json<JobStatus> {
+    Json(app.work.lock().await.status.clone())
+}
+
+async fn cancel(State(app): State<Shared>) -> StatusCode {
+    if let Some(cancel) = app.work.lock().await.cancel.take() {
+        let _ = cancel.send(());
+    }
+    StatusCode::NO_CONTENT
+}
+
+#[cfg(target_os = "windows")]
+fn open_browser(url: &str) -> std::io::Result<()> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    // The URL is built from an internal origin. ShellExecute opens the default URL handler.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            wide.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        return Err(std::io::Error::other("Could not open browser"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let browser = "/usr/bin/open";
+    #[cfg(target_os = "linux")]
+    let browser = "xdg-open";
+    std::process::Command::new(browser).arg(url).spawn()?;
+    Ok(())
+}
+
+// Downloads and encoding happen in separate processes, not on runtime workers.
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next().ok_or(
+        "Usage: olzi-media-helper [--https-preview] <engines-directory> [output-directory]",
+    )?;
+    let from_page = first == "--from-preview-page";
+    let background = cfg!(windows) && (first == "--background-preview" || first == "--background");
+    let preview = first == "--desktop-preview"
+        || from_page
+        || (background && first == "--background-preview");
+    let desktop = first == "--desktop" || preview || background;
+    let (page_origin, engines) = if desktop {
+        let exe = std::env::current_exe()?;
+        (
+            if preview { DEV_ORIGIN } else { SITE_ORIGIN },
+            exe.parent()
+                .ok_or("Missing application directory")?
+                .join("engines"),
+        )
+    } else if first == "--https-preview" {
+        let engines = args
+            .next()
+            .map(PathBuf::from)
+            .ok_or("Missing engines directory")?;
+        (HTTPS_PREVIEW_ORIGIN, engines)
+    } else {
+        (DEV_ORIGIN, PathBuf::from(first))
+    };
+    let output = if desktop {
+        None
+    } else {
+        args.next().map(PathBuf::from)
+    }
+    .or_else(dirs::download_dir)
+    .ok_or("Download directory unavailable")?;
+    let origin = HeaderValue::from_static(page_origin);
+    let listener = match tokio::net::TcpListener::bind(HOST).await {
+        Ok(listener) => listener,
+        Err(e) if desktop && e.kind() == std::io::ErrorKind::AddrInUse => {
+            if !from_page && !background {
+                if preview {
+                    open_browser(&format!("{page_origin}{TOOL_PATH}"))?;
+                }
+                #[cfg(windows)]
+                if !preview {
+                    desktop::open_existing();
+                }
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut secret = [0; 32];
+    getrandom::fill(&mut secret).map_err(|_| "Failed to get secure randomness")?;
+    let engines = media::Engines::new(engines, output)?;
+    let cors = CorsLayer::new()
+        .allow_origin(origin.clone())
+        .allow_methods([Method::GET, Method::POST])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
+    let link = format!("{page_origin}{TOOL_PATH}#pair={}", hex::encode(secret));
+    if background {
+        // Windows login and automatic updates never open a browser window.
+    } else if preview {
+        if !from_page {
+            open_browser(&format!("{page_origin}{TOOL_PATH}"))?;
+        }
+    } else if desktop {
+        open_browser(&link)?;
+    } else {
+        println!("Open this temporary link in your browser:");
+        println!("{link}");
+    }
+    let app = Arc::new(App {
+        origin,
+        local_desktop: preview,
+        resident: cfg!(windows) && desktop,
+        stop: tokio::sync::Notify::new(),
+        secret,
+        pairing: Mutex::new(None),
+        engines,
+        work: Mutex::new(Work::default()),
+    });
+    #[cfg(windows)]
+    let tray = if desktop {
+        let url = if preview {
+            format!("{page_origin}{TOOL_PATH}")
+        } else {
+            link
+        };
+        let tray = desktop::start(app.clone(), url)?;
+        tokio::spawn(update::monitor(app.clone()));
+        Some(tray)
+    } else {
+        None
+    };
+    let router = Router::new()
+        .route("/v1/info", get(info))
+        .route("/v1/connect", post(reconnect))
+        .route("/v1/quit", post(quit))
+        .route("/v1/ticket", post(transfer::ticket))
+        .route("/v1/file/{ticket}", get(transfer::stream))
+        .route("/v1/pair", post(pair))
+        .route("/v1/inspect", post(inspect))
+        .route("/v1/download", post(download))
+        .route("/v1/status", get(status))
+        .route("/v1/cancel", post(cancel))
+        .layer(DefaultBodyLimit::max(4096))
+        .layer(middleware::from_fn_with_state(app.clone(), protect))
+        .layer(cors)
+        .with_state(app.clone());
+    let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = app.stop.notified() => {},
+            _ = tokio::signal::ctrl_c() => {},
+            _ = transfer::expire(&app, IDLE_LIMIT) => {},
+        }
+    });
+    server.await?;
+    #[cfg(windows)]
+    if let Some(tray) = tray {
+        tray.close();
+    }
+    Ok(())
+}

@@ -1,0 +1,10 @@
+/target/
+/engines/
+/dist/
+/.env*
+*.pem
+*.key
+*.pfx
+*.exe
+*.dmg
+*.deb

@@ -1,0 +1,62 @@
+name: "Installation et connexion · Setup and connection"
+description: "Installation, démarrage, détection, réglages ou mise à jour."
+title: "[Installation] "
+labels: ["installation", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Ce ticket est public. This issue is public.** Français ou anglais.
+        [Règles et exemples · Examples](https://github.com/OlziYT/olzi-media-helper/blob/main/CONTRIBUTING.md)
+        Pour une alerte antivirus ou une faille, [signalez-la en privé · Report privately](https://github.com/OlziYT/olzi-media-helper/security/advisories/new).
+  - type: dropdown
+    id: step
+    attributes:
+      label: "Étape concernée · Affected step"
+      options:
+        - "Démarrage · Startup"
+        - "Connexion à la page · Connection"
+        - "Réglages · Settings"
+        - "Mise à jour · Update"
+        - "Installation"
+        - "Désinstallation · Uninstall"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: "Système, navigateur et version du compagnon · OS, browser and companion version"
+      placeholder: "Windows 11 x64, Firefox, version inconnue / unknown"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Étapes · Steps to reproduce"
+      placeholder: |
+        1. Ouvrir le compagnon depuis le menu Démarrer.
+        2. Revenir sur la page de téléchargement.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: "Résultat observé et message anonymisé · Actual result and redacted error"
+      placeholder: "Après une minute, le bouton d’ouverture reste affiché."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Résultat attendu · Expected result"
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "Avant de publier · Before posting"
+      options:
+        - label: "J’ai recherché un ticket similaire. I checked for duplicates."
+          required: true
+        - label: "J’ai retiré les données privées, les liens, fichiers et journaux. I removed private data, links, files and logs."
+          required: true
