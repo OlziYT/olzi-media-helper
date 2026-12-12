@@ -1,4 +1,4 @@
-use crate::Shared;
+use crate::{Shared, settings};
 use std::{
     io,
     mem::size_of,
@@ -7,11 +7,9 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-    Globalization::GetUserDefaultUILanguage,
     System::LibraryLoader::GetModuleHandleW,
     UI::{Shell::*, WindowsAndMessaging::*},
 };
-use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 const EVENT: u32 = WM_APP + 1;
 const SHOW: u32 = WM_APP + 2;
@@ -24,20 +22,7 @@ const SETTINGS: u32 = 1;
 const TOOLBOX: u32 = 2;
 const QUIT: u32 = 3;
 
-pub fn updates_enabled(preview: bool) -> bool {
-    let path = if preview {
-        r"Software\olzi\MediaHelperPreview"
-    } else {
-        r"Software\olzi\MediaHelper"
-    };
-    RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(path)
-        .and_then(|key| key.get_value::<u32, _>("AutoUpdate"))
-        .unwrap_or(0)
-        == 1
-}
-
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
@@ -74,7 +59,7 @@ pub fn start(app: Shared, url: String) -> io::Result<Tray> {
             let mut tray = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd:hwnd, uID:1,
                 uFlags:NIF_MESSAGE|NIF_TIP|NIF_ICON, uCallbackMessage:CALLBACK,
-                hIcon: icon(), ..Default::default()
+                hIcon: LoadImageW(class.hInstance, 1usize as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR), ..Default::default()
             };
             let tip = wide(concat!("olzi Media Helper · ",env!("CARGO_PKG_VERSION")));
             tray.szTip[..tip.len()].copy_from_slice(&tip);
@@ -82,7 +67,7 @@ pub fn start(app: Shared, url: String) -> io::Result<Tray> {
             let restart = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
             TASKBAR.store(restart, std::sync::atomic::Ordering::Relaxed);
             let _ = send.send(Tray(hwnd as usize));
-            let fr = GetUserDefaultUILanguage() & 0x3ff == 12;
+            let preview = app.local_desktop;
             let mut msg = MSG::default();
             while GetMessageW(&mut msg,null_mut(),0,0)>0 {
                 if msg.message == EXIT {break;}
@@ -90,21 +75,22 @@ pub fn start(app: Shared, url: String) -> io::Result<Tray> {
                 let action = match msg.message {
                     SHOW => TOOLBOX,
                     EVENT if msg.lParam as u32 == WM_LBUTTONUP => SETTINGS,
-                    EVENT if msg.lParam as u32 == WM_RBUTTONUP => menu(hwnd,fr),
+                    EVENT if msg.lParam as u32 == WM_RBUTTONUP => menu(hwnd,settings::language(preview)),
                     _ => {TranslateMessage(&msg);DispatchMessageW(&msg);continue;}
                 };
                 match action {
-                    SETTINGS => {
-                        if let Ok(exe) = std::env::current_exe() {
-                            let _ = std::process::Command::new(exe.with_file_name("olzi-media-settings.exe")).spawn();
-                        }
-                    }
+                    SETTINGS => settings::open(&app),
                     TOOLBOX => {let _ = crate::open_browser(&url);}
                     QUIT => {
                         let mut work = app.work.blocking_lock();
+                        if work.settings_open {
+                            drop(work);
+                            settings::focus();
+                            continue;
+                        }
                         if !work.can_exit() {
                             drop(work);
-                            let text = if fr {"Une opération est en cours. Réessayez une fois le traitement terminé."} else {"Please wait for the current task to finish."};
+                            let text = settings::label(settings::language(preview), "busy");
                             MessageBoxW(hwnd,wide(text).as_ptr(),wide("olzi Media Helper").as_ptr(),MB_OK|MB_ICONINFORMATION);
                         } else {
                             work.stopping = true;
@@ -139,14 +125,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
-unsafe fn menu(hwnd: HWND, fr: bool) -> u32 {
+unsafe fn menu(hwnd: HWND, language: usize) -> u32 {
     unsafe {
         let menu = CreatePopupMenu();
-        let labels = if fr {
-            ["Paramètres…", "Ouvrir la toolbox", "Quitter"]
-        } else {
-            ["Settings…", "Open toolbox", "Quit"]
-        };
+        let labels = ["settings", "open", "quit"].map(|key| settings::label(language, key));
         for (index, label) in labels.iter().enumerate() {
             if index == 2 {
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -168,39 +150,5 @@ unsafe fn menu(hwnd: HWND, fr: bool) -> u32 {
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
         id as u32
-    }
-}
-
-// 16 px indigo tile with a white download arrow, BGRA bottom-up.
-unsafe fn icon() -> HICON {
-    let mut pixels = [0u8; 16 * 16 * 4];
-    let mut mask = [0u8; 32];
-    for y in 0..16usize {
-        for x in 0..16usize {
-            if x.min(15 - x) + y.min(15 - y) < 2 {
-                mask[y * 2 + x / 8] |= 128 >> (x % 8);
-                continue;
-            }
-            let arrow = (x == 7 || x == 8) && (3..=10).contains(&y)
-                || (6..=10).contains(&y) && (x.abs_diff(7).min(x.abs_diff(8)) + y == 10)
-                || y == 12 && (3..=12).contains(&x);
-            let at = ((15 - y) * 16 + x) * 4;
-            pixels[at..at + 4].copy_from_slice(if arrow {
-                &[255; 4]
-            } else {
-                &[212, 78, 88, 255]
-            });
-        }
-    }
-    unsafe {
-        CreateIcon(
-            GetModuleHandleW(null()),
-            16,
-            16,
-            1,
-            32,
-            mask.as_ptr(),
-            pixels.as_ptr(),
-        )
     }
 }

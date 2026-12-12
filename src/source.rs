@@ -8,10 +8,26 @@ pub struct Source {
     pub platform: &'static str,
 }
 
+pub const PLATFORMS: [&str; 5] = ["YouTube", "Instagram", "TikTok", "X", "Vimeo"];
+
+fn numeric_id(id: &str, max: usize) -> bool {
+    !id.is_empty() && id.len() <= max && !id.starts_with('0') && id.bytes().all(|c| c.is_ascii_digit())
+}
+
 pub fn parse(input: &str) -> Option<Source> {
     let url = Url::parse(input).ok()?;
     let path: Vec<_> = url.path().split('/').skip(1).collect();
     let (platform, canonical) = match (url.host_str()?, path.as_slice()) {
+        ("x.com", ["i", "status", id]) if numeric_id(id, 20) => {
+            ("X", format!("https://x.com/i/status/{id}"))
+        }
+        ("x.com", ["i", "status", id, "video", index @ ("1" | "2" | "3" | "4")])
+            if numeric_id(id, 20) => {
+            ("X", format!("https://x.com/i/status/{id}/video/{index}"))
+        }
+        ("vimeo.com", [id]) if numeric_id(id, 12) => {
+            ("Vimeo", format!("https://vimeo.com/{id}"))
+        }
         ("www.youtube.com", ["watch"]) => {
             let id = url.query()?.strip_prefix("v=")?;
             if id.len() != 11 || !valid_id(id) {
@@ -77,6 +93,9 @@ mod tests {
     #[test]
     fn only_accepts_canonical_public_video_routes() {
         for input in [
+            "https://x.com/i/status/1234567890123456789",
+            "https://x.com/i/status/1234567890123456789/video/2",
+            "https://vimeo.com/76979871",
             "https://www.youtube.com/watch?v=YE7VzlLtp-4",
             "https://www.instagram.com/reel/CDUMkliABpa/",
             "https://www.instagram.com/p/Chunk8-jurw/",
@@ -87,6 +106,13 @@ mod tests {
             assert_eq!(parse(input).unwrap().url, input);
         }
         for input in [
+            "https://x.com/i/status/123/video/5",
+            "https://x.com/i/status/123?utm=abc",
+            "https://x.com/example/status/123",
+            "https://x.com/i/status/000",
+            "https://vimeo.com/123/private",
+            "https://vimeo.com/123?h=private",
+            "https://vimeo.com.example/123",
             "https://www.youtube.com.example/watch?v=YE7VzlLtp-4",
             "https://www.youtube.com/watch?v=YE7VzlLtp-4&list=example",
             "https://www.youtube.com@127.0.0.1/watch?v=YE7VzlLtp-4",

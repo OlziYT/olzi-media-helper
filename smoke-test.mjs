@@ -46,7 +46,11 @@ try {
   await request('status', 403, undefined, undefined, 'https://other.invalid')
   await request('status', 401)
   const info = await (await request('info', 200)).json()
-  assert.deepEqual(info, { version, protocol: 2, desktop: false })
+  assert.deepEqual(info, {
+    version, protocol: 2, desktop: false,
+    platforms: ['YouTube', 'Instagram', 'TikTok', 'X', 'Vimeo'],
+    audioFormats: ['mp3', 'wav', 'flac'],
+  })
   await request('connect', 403, { challenge })
   await request('ticket', 401, {})
   await request('quit', 401, {})

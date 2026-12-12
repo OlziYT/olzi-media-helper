@@ -1,4 +1,4 @@
-use crate::{Shared, desktop};
+use crate::{Shared, settings};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -9,6 +9,7 @@ use std::time::Duration;
 
 const LOCAL: &str = "http://127.0.0.1:3000/__media-preview/olzi-media-helper-local-win32-x64.exe";
 const PUBLIC: &str = "https://tools.olzi.dev/updates/win32-x64.json";
+const BETA: &str = "https://tools.olzi.dev/updates/win32-x64-beta.json";
 const MAX_SIZE: u64 = 512 * 1024 * 1024;
 
 pub fn key(preview: bool) -> Option<VerifyingKey> {
@@ -42,22 +43,27 @@ struct Release {
     expires: u64,
 }
 
-fn version(raw: &str) -> Option<[u32; 3]> {
-    let mut parts = raw.split('.');
-    let result = [
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-    ];
-    parts.next().is_none().then_some(result)
+// A stable version sorts after every beta of the same version.
+fn version(raw: &str) -> Option<([u32;3],bool,u32)> {
+    fn number(value:&str) -> Option<u32> {
+        let n = value.parse::<u32>().ok()?;
+        (value == n.to_string()).then_some(n)
+    }
+    let (base,stable,serial) = match raw.split_once("-beta.") {
+        Some((base,serial)) => (base,false,number(serial).filter(|n| *n>0)?),
+        None => (raw,true,0)
+    };
+    let mut parts = base.split('.');
+    let result = [number(parts.next()?)?, number(parts.next()?)?, number(parts.next()?)?];
+    parts.next().is_none().then_some((result,stable,serial))
 }
 
-fn verify(data: &[u8], key: &VerifyingKey, preview: bool) -> Option<Release> {
+fn verify(data: &[u8], key: &VerifyingKey, preview: bool, beta: bool) -> Option<Release> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    verify_at(data, key, preview, now)
+    verify_at(data, key, preview, beta, now)
 }
 
-fn verify_at(data: &[u8], key: &VerifyingKey, preview: bool, now: u64) -> Option<Release> {
+fn verify_at(data: &[u8], key: &VerifyingKey, preview: bool, beta: bool, now: u64) -> Option<Release> {
     let signed: Envelope = serde_json::from_slice(data).ok()?;
     let signature = Signature::from_slice(&hex::decode(signed.signature).ok()?).ok()?;
     key.verify_strict(signed.payload.as_bytes(), &signature)
@@ -69,15 +75,16 @@ fn verify_at(data: &[u8], key: &VerifyingKey, preview: bool, now: u64) -> Option
         || item.sha256.len() != 64
         || !item.sha256.bytes().all(|c| c.is_ascii_hexdigit())
         || item.expires <= now || item.expires > now.checked_add(31 * 86400)?
-        || version(&item.version)? <= version(env!("CARGO_PKG_VERSION").split('-').next()?)?
+        || version(&item.version)? <= version(env!("CARGO_PKG_VERSION"))?
     {
         return None;
     }
+    if item.version.contains('-') != beta { return None; }
     if preview {
-        if item.channel != "preview" || item.url != LOCAL {
+        if beta || item.channel != "preview" || item.url != LOCAL {
             return None;
         }
-    } else if item.channel != "release" || item.url != format!(
+    } else if item.channel != (if beta {"beta"} else {"release"}) || item.url != format!(
         "https://github.com/OlziYT/olzi-media-helper/releases/download/v{0}/olzi-media-helper-{0}-win32-x64.exe", item.version
     ) {
         return None;
@@ -94,7 +101,7 @@ fn staging(preview: bool) -> Option<PathBuf> {
     )
 }
 
-fn fetch(preview: bool) -> Option<(tempfile::NamedTempFile, Release)> {
+fn fetch(preview: bool, policy: settings::Updates) -> Option<(tempfile::NamedTempFile, Release)> {
     let key = key(preview)?;
     let config = ureq::Agent::config_builder()
         .https_only(!preview)
@@ -108,23 +115,29 @@ fn fetch(preview: bool) -> Option<(tempfile::NamedTempFile, Release)> {
     } else {
         PUBLIC.to_owned()
     };
-    let mut response = agent
-        .get(&url)
-        .config()
-        .timeout_global(Some(Duration::from_secs(15)))
-        .build()
-        .call()
-        .ok()?;
-    if response.status() != 200 {
-        return None;
-    }
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(8192)
-        .read_to_vec()
-        .ok()?;
-    let item = verify(&bytes, &key, preview)?;
+    let manifest = |url: &str, beta| {
+        let mut response = agent
+            .get(url)
+            .config()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .call()
+            .ok()?;
+        if response.status() != 200 {
+            return None;
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(8192)
+            .read_to_vec()
+            .ok()?;
+        verify(&bytes, &key, preview, beta)
+    };
+    let stable = manifest(&url, false);
+    let beta = if policy.beta && !preview { manifest(BETA, true) } else { None };
+    let item = stable.into_iter().chain(beta).max_by_key(|r| version(&r.version))?;
+    if settings::updates(preview) != policy { return None; }
     let dir = staging(preview)?;
     std::fs::create_dir_all(&dir).ok()?;
     let mut out = tempfile::Builder::new()
@@ -142,7 +155,7 @@ fn fetch(preview: bool) -> Option<(tempfile::NamedTempFile, Release)> {
     let mut check_at = 0;
     loop {
         if written >= check_at {
-            if !desktop::updates_enabled(preview) {
+            if settings::updates(preview) != policy {
                 return None;
             }
             check_at = written + 1024 * 1024;
@@ -203,26 +216,16 @@ pub async fn monitor(app: Shared) {
     if key(preview).is_none() {
         return;
     }
-    let mut next = std::time::Instant::now();
-    let mut enabled = false;
     tokio::time::sleep(Duration::from_secs(10)).await;
     clean_installers(preview);
     loop {
         tokio::time::sleep(Duration::from_secs(30)).await;
-        if !desktop::updates_enabled(preview) {
-            enabled = false;
+        let policy = settings::updates(preview);
+        if !policy.automatic || !settings::due(preview, policy) || !app.work.lock().await.can_update() {
             continue;
         }
-        if enabled && std::time::Instant::now() < next {
-            continue;
-        }
-        enabled = true;
-        if !app.work.lock().await.can_update() {
-            continue;
-        }
-        next =
-            std::time::Instant::now() + Duration::from_secs(if preview { 600 } else { 6 * 3600 });
-        let Ok(Some((file, item))) = tokio::task::spawn_blocking(move || fetch(preview)).await
+        if !settings::record_check(preview, policy) { continue; }
+        let Ok(Some((file, item))) = tokio::task::spawn_blocking(move || fetch(preview, policy)).await
         else {
             continue;
         };
@@ -235,7 +238,7 @@ pub async fn monitor(app: Shared) {
         loop {
             let mut work = app.work.lock().await;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-            if work.stopping || !desktop::updates_enabled(preview) || !now.is_ok_and(|t|t.as_secs() < expires) {
+            if work.stopping || settings::updates(preview) != policy || !now.is_ok_and(|t|t.as_secs() < expires) {
                 break;
             }
             if work.can_update() {
@@ -262,6 +265,34 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     #[test]
+    fn prerelease_builds_disable_both_update_keys() {
+        if !env!("CARGO_PKG_VERSION_PRE").is_empty() {
+            assert!(key(false).is_none());
+            assert!(key(true).is_none());
+        }
+    }
+
+    #[test]
+    fn beta_channel_requires_a_signed_matching_release() {
+        assert!(version("1.0.0") > version("1.0.0-beta.12"));
+        assert!(version("1.0.0-beta.12") > version("1.0.0-beta.2"));
+        assert!(version("1.0.0-beta.0").is_none());
+        assert!(version("1.0.0-beta.01").is_none());
+        let signer = SigningKey::from_bytes(&[5;32]);
+        let key = signer.verifying_key();
+        let data = |channel:&str| {
+            let payload = serde_json::json!({"target":"win32-x64","version":"99.0.1-beta.3","channel":channel,
+            "size":4,"sha256":hex::encode(Sha256::digest(b"test")),"expires":2000,
+            "url":"https://github.com/OlziYT/olzi-media-helper/releases/download/v99.0.1-beta.3/olzi-media-helper-99.0.1-beta.3-win32-x64.exe"}).to_string();
+            let signature = hex::encode(signer.sign(payload.as_bytes()).to_bytes());
+            serde_json::to_vec(&serde_json::json!({"payload":payload,"signature":signature})).unwrap()
+        };
+        assert!(verify_at(&data("beta"), &key,false,true,1000).is_some());
+        assert!(verify_at(&data("beta"), &key,false,false,1000).is_none());
+        assert!(verify_at(&data("release"), &key,false,true,1000).is_none());
+        assert!(verify_at(&data("beta"), &key,true,true,1000).is_none());
+    }
+    #[test]
     fn only_a_newer_signed_build_for_this_channel_can_run() {
         let signer = SigningKey::from_bytes(&[5; 32]);
         let key = signer.verifying_key();
@@ -274,8 +305,8 @@ mod tests {
             serde_json::json!({"payload":payload,"signature":signature}).to_string()
         };
         let signed = data("99.0.1");
-        let verify = |data: &[u8], key: &VerifyingKey, preview| verify_at(data,key,preview,1000);
-        assert!(verify_at(signed.as_bytes(), &key, true, 2000).is_none());
+        let verify = |data: &[u8], key: &VerifyingKey, preview| verify_at(data,key,preview,false,1000);
+        assert!(verify_at(signed.as_bytes(), &key, true, false, 2000).is_none());
         if !env!("CARGO_PKG_VERSION_PRE").is_empty() {
             assert!(super::key(false).is_none() && super::key(true).is_none());
         }

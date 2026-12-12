@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod settings;
 mod media;
 mod source;
 mod transfer;
@@ -48,6 +50,8 @@ struct Work {
     streams: Arc<()>,
     last_activity: Option<std::time::Instant>,
     stopping: bool,
+    #[cfg(windows)]
+    settings_open: bool,
     analysis: Option<media::Analysis>,
     status: JobStatus,
     cancel: Option<oneshot::Sender<()>>,
@@ -57,6 +61,10 @@ struct Work {
 
 impl Work {
     fn can_exit(&self) -> bool {
+        #[cfg(windows)]
+        if self.settings_open {
+            return false;
+        }
         !self.status.busy() && Arc::strong_count(&self.streams) == 1
     }
 
@@ -138,7 +146,9 @@ async fn pair(
 
 async fn info(State(app): State<Shared>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"), "protocol": 2, "desktop": app.local_desktop
+        "version": env!("CARGO_PKG_VERSION"), "protocol": 2, "desktop": app.local_desktop,
+        "platforms": source::PLATFORMS,
+        "audioFormats": media::AUDIO_FORMATS
     }))
 }
 
@@ -383,6 +393,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first = args.next().ok_or(
         "Usage: olzi-media-helper [--https-preview] <engines-directory> [output-directory]",
     )?;
+    #[cfg(windows)]
+    if first == "--settings" || first == "--settings-preview" {
+        settings::show(first == "--settings-preview")?;
+        return Ok(());
+    }
     let from_page = first == "--from-preview-page";
     let background = cfg!(windows) && (first == "--background-preview" || first == "--background");
     let preview = first == "--desktop-preview"

@@ -31,11 +31,12 @@ export async function signUpdate(file, version, local, url = localUrl) {
   const expected = local ? process.env.OLZI_PREVIEW_KEY : process.env.OLZI_RELEASE_KEY
   if (publicKey(key) !== expected) throw new Error('Build and signing keys do not match')
   const expectedUrl = local ? localUrl : `https://github.com/OlziYT/olzi-media-helper/releases/download/v${version}/olzi-media-helper-${version}-win32-x64.exe`
-  if (!/^\d+\.\d+\.\d+$/.test(version) || url !== expectedUrl) throw new Error('Invalid release')
+  const beta = version.includes('-beta.')
+  if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-beta\.[1-9]\d*)?$/.test(version) || (local && beta) || url !== expectedUrl) throw new Error('Invalid release')
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(file)) hash.update(chunk)
   const size = (await stat(file)).size
-  const channel = local ? 'preview' : 'release'
+  const channel = local ? 'preview' : beta ? 'beta' : 'release'
   const sha256 = hash.digest('hex')
   const expires = Math.floor(Date.now() / 1000) + 30 * 86400
   const payload = JSON.stringify({ channel, target: 'win32-x64', version, size, sha256, url, expires })
