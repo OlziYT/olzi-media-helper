@@ -1,3 +1,5 @@
+#[path = "settings_ui.rs"]
+mod ui;
 use crate::desktop::wide;
 use std::{io, ptr::{null, null_mut}, sync::{OnceLock, atomic::{AtomicPtr, Ordering}}};
 use windows_sys::Win32::{
@@ -62,13 +64,17 @@ pub fn language(preview: bool) -> usize {
         .ok().and_then(|code| LANGS.iter().position(|&s| s == code)).unwrap_or(0)
 }
 
+fn system_language() -> usize {
+    match unsafe { GetUserDefaultUILanguage() } & 0x3ff {
+        12 => 2, 10 => 3, 22 => 4, 16 => 5, 7 => 6, 33 => 7, _ => 1,
+    }
+}
+
 pub fn label(language: usize, key: &str) -> &'static str {
     static DATA: OnceLock<serde_json::Value> = OnceLock::new();
     let data = DATA.get_or_init(|| serde_json::from_str(include_str!("../packaging/languages.json")).unwrap_or_default());
     let code = match LANGS.get(language).copied().unwrap_or("") {
-        "" => match unsafe { GetUserDefaultUILanguage() } & 0x3ff {
-            12 => "fr", 10 => "es", 22 => "pt", 16 => "it", 7 => "de", 33 => "id", _ => "en"
-        },
+        "" => LANGS[system_language()],
         code => code
     };
     data[code][key].as_str().or_else(|| data["en"][key].as_str()).unwrap_or("olzi Media Helper")
@@ -124,11 +130,7 @@ fn save(preview: bool, lang: usize, login: bool, policy: Updates) -> io::Result<
 }
 
 fn dark_mode() -> bool {
-    let mut contrast = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
-    unsafe {
-        if SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, (&raw mut contrast).cast(), 0) == 0
-            || contrast.dwFlags & HCF_HIGHCONTRASTON != 0 { return false; }
-    }
+    if ui::high_contrast() { return false; }
     current_user().open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
         .and_then(|key| key.get_value::<u32,_>("AppsUseLightTheme")).is_ok_and(|value| value == 0)
 }
@@ -179,7 +181,8 @@ impl Dialog {
                 SendDlgItemMessageW(hwnd,id,CB_SETCURSEL,index,0);
             };
             let mut names: [&str; LANGS.len()] = std::array::from_fn(|i| label(i,"name"));
-            names[0] = tr("system");
+            let system = format!("{} · {}", tr("system"), label(system_language(), "name"));
+            names[0] = &system;
             combo(LANGUAGE,&names,self.language);
             combo(FREQUENCY,&[tr("six"),tr("daily"),tr("weekly")],frequency);
         }
@@ -212,9 +215,19 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 d.dark = dark_mode();
                 STATE.set(Some(d));
                 d.theme(hwnd);
+                ui::install(hwnd);
                 // A background launch can supply SW_HIDE for the first ShowWindow.
                 // Wait for DialogBox to finish its initial show before bringing it up.
-                if lp != 0 { PostMessageW(hwnd, REVEAL, 0, 0); }
+                if lp != 0 {
+                    PostMessageW(hwnd, REVEAL, 0, 0);
+                    // PMv2 may consume the launcher's hidden show state after the first
+                    // posted message. Check once after startup, without a polling loop.
+                    SetTimer(hwnd, REVEAL as usize, 120, None);
+                }
+            }
+            WM_TIMER if wp == REVEAL as usize => {
+                KillTimer(hwnd, wp);
+                if IsWindowVisible(hwnd) == 0 { PostMessageW(hwnd, REVEAL, 0, 0); }
             }
             REVEAL => {
                 if IsIconic(hwnd) != 0 {
@@ -230,11 +243,22 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 STATE.set(Some(d));
                 d.theme(hwnd);
             }
-            WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN if d.dark => {
+            WM_DRAWITEM if matches!(wp as i32, LANGUAGE | FREQUENCY) && lp != 0 => {
+                ui::item(d, &*(lp as *const DRAWITEMSTRUCT));
+            }
+            WM_DPICHANGED => {
+                // Let the PMv2 dialog manager reflow the controls before resizing list rows.
+                PostMessageW(hwnd, WM_APP + 21, 0, 0);
+                return 0;
+            }
+            m if m == WM_APP + 21 => ui::size_lists(hwnd),
+            WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN if !ui::high_contrast() => {
                 let dc = wp as HDC;
-                SetTextColor(dc,0xeceaf3);
-                SetBkColor(dc,0x27201f);
-                SetDCBrushColor(dc,0x27201f);
+                let p = ui::palette(d.dark);
+                let muted = msg == WM_CTLCOLORSTATIC && matches!(GetDlgCtrlID(lp as HWND),102|106|108|110);
+                SetTextColor(dc, if muted {p.muted} else {p.text});
+                SetBkColor(dc,p.bg);
+                SetDCBrushColor(dc,p.bg);
                 return GetStockObject(DC_BRUSH) as isize;
             }
             WM_CLOSE => { EndDialog(hwnd,0); }
@@ -392,6 +416,23 @@ mod tests {
         assert!(!work.can_exit());
         assert!(!work.can_update());
     }
+    #[test]
+    fn settings_follow_the_windows_display_language() {
+        assert!((1..LANGS.len()).contains(&system_language()));
+        assert_eq!(label(0, "name"), label(system_language(), "name"));
+    }
+
+    #[cfg(target_env = "msvc")]
+    #[test]
+    fn native_ui_uses_per_monitor_scaling() {
+        use windows_sys::Win32::UI::HiDpi::*;
+        unsafe {
+            assert_ne!(AreDpiAwarenessContextsEqual(
+                GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            ), 0);
+        }
+    }
+
     #[test]
     fn resources_are_embedded() {
         use windows_sys::Win32::System::LibraryLoader::FindResourceW;

@@ -206,6 +206,7 @@ impl Engines {
         &self,
         source: source::Source,
         preview: bool,
+        matroska: bool,
     ) -> MediaResult<(Analysis, Option<Preview>)> {
         let info = run(self.yt_dlp().args([
             "--dump-single-json",
@@ -238,7 +239,7 @@ impl Engines {
         {
             return Err("unavailable");
         }
-        let profiles = profiles(&metadata.formats.ok_or("noFormats")?, source.platform);
+        let profiles = profiles(&metadata.formats.ok_or("noFormats")?, source.platform, matroska);
         if profiles.is_empty() {
             return Err("noFormats");
         }
@@ -364,8 +365,6 @@ impl Engines {
                     "-an",
                     "-c:v",
                     "copy",
-                    "-movflags",
-                    "+faststart",
                 ]);
             }
             Source::Combined(format) | Source::Progressive(format) => {
@@ -378,8 +377,6 @@ impl Engines {
                     audio,
                     "-c",
                     "copy",
-                    "-movflags",
-                    "+faststart",
                 ]);
             }
             Source::Separate { video, audio } => {
@@ -392,10 +389,11 @@ impl Engines {
                     "1:a:0",
                     "-c",
                     "copy",
-                    "-movflags",
-                    "+faststart",
                 ]);
             }
+        }
+        if profile.kind == "mp4" {
+            ffmpeg.args(["-movflags", "+faststart"]);
         }
         processing.await;
         run(ffmpeg.arg(&result)).await.map_err(|_| "encode")?;
@@ -417,6 +415,11 @@ impl Engines {
         #[derive(Deserialize)]
         struct Probe {
             streams: Vec<Stream>,
+            format: Container,
+        }
+        #[derive(Deserialize)]
+        struct Container {
+            format_name: String,
         }
         #[derive(Deserialize)]
         struct Stream {
@@ -432,7 +435,7 @@ impl Engines {
                     "-v",
                     "error",
                     "-show_entries",
-                    "stream=codec_name,codec_type,width,height,bits_per_raw_sample",
+                    "format=format_name:stream=codec_name,codec_type,width,height,bits_per_raw_sample",
                     "-of",
                     "json",
                 ])
@@ -450,7 +453,9 @@ impl Engines {
             .iter()
             .find(|stream| stream.codec_type == "video");
         let expected_audio = if profile.silent { None } else { Some("aac") };
+        let mkv = profile.kind == "mkv";
         let audio_matches = audio == expected_audio
+            || (mkv && !profile.silent && audio == Some("opus"))
             || (matches!(profile.source, Source::Progressive(_)) && audio.is_none());
         match (profile.kind, video) {
             ("mp3", None) if audio == Some("mp3") => Ok(()),
@@ -458,9 +463,10 @@ impl Engines {
             ("flac", None) if audio == Some("flac") && probe.streams.iter().any(|s| {
                 s.codec_type == "audio" && s.bits_per_raw_sample.as_deref() == Some("24")
             }) => Ok(()),
-            ("mp4", Some(video))
+            ("mp4" | "mkv", Some(video))
                 if audio_matches
-                    && video.codec_name == "h264"
+                    && probe.format.format_name.split(',').any(|f| f == if mkv { "matroska" } else { "mp4" })
+                    && (video.codec_name == "h264" || (mkv && matches!(video.codec_name.as_str(), "vp9" | "av1")))
                     && video.width.is_some_and(|w| {
                         w > 0 && profile.width.is_none_or(|expected| w == expected)
                     })
@@ -475,7 +481,7 @@ impl Engines {
     }
 }
 
-fn profiles(formats: &[Format], platform: &str) -> Vec<Profile> {
+fn profiles(formats: &[Format], platform: &str, matroska: bool) -> Vec<Profile> {
     // TikTok can report the cover dimensions instead of the video dimensions.
     // Its separate music track can be a different length from the actual clip.
     let tiktok = platform == "TikTok";
@@ -497,7 +503,7 @@ fn profiles(formats: &[Format], platform: &str) -> Vec<Profile> {
             .unwrap_or_default()
             .total_cmp(&b.abr.or(b.tbr).unwrap_or_default())
     });
-    let best_aac = audio.filter(|f| f.aac()).max_by(|a, b| {
+    let best_audio_for = |mkv: bool| audio.clone().filter(|f| f.aac() || (mkv && f.acodec.as_deref() == Some("opus"))).max_by(|a, b| {
         a.abr
             .or(a.tbr)
             .unwrap_or_default()
@@ -510,48 +516,55 @@ fn profiles(formats: &[Format], platform: &str) -> Vec<Profile> {
     let has_audio = formats
         .iter()
         .any(|f| f.acodec.as_deref().is_some_and(|c| c != "none"));
-    for format in formats.iter().rev().filter(|f| {
-        f.usable()
-            && f.ext.as_deref() == Some("mp4")
-            && (progressive(f) || (f.vcodec
-                .as_deref()
-                .is_some_and(|codec| codec.starts_with("avc1") || codec == "h264")
-                && f.width.is_some()
-                && f.height.is_some()))
-    }) {
-        let (width, height, fps) = if tiktok {
-            (None, None, None)
-        } else {
-            (format.width, format.height, format.fps)
-        };
-        if result.iter().any(|profile: &Profile| {
-            (profile.width, profile.height, profile.fps) == (width, height, fps)
+    // Keep MP4 IDs stable and only return extra profiles to clients that requested them.
+    for kind in ["mp4", "mkv"] {
+        let mkv = kind == "mkv";
+        if mkv && !matroska { break; }
+        let separate_audio = best_audio_for(mkv);
+        for format in formats.iter().rev().filter(|f| {
+            f.usable()
+                && (f.ext.as_deref() == Some("mp4") || (mkv && f.ext.as_deref() == Some("webm")))
+                && (progressive(f) || (f.vcodec
+                    .as_deref()
+                    .is_some_and(|codec| codec.starts_with("avc1") || codec == "h264"
+                        || (mkv && (codec == "vp9" || codec.starts_with("vp09") || codec.starts_with("av01") || codec == "av1")))
+                    && f.width.is_some()
+                    && f.height.is_some()))
         }) {
-            continue;
-        }
-        let source = if progressive(format) && format.acodec.is_none() {
-            Source::Progressive(format.format_id.clone())
-        } else if format.aac() {
-            Source::Combined(format.format_id.clone())
-        } else if let Some(audio) = best_aac {
-            Source::Separate {
-                video: format.format_id.clone(),
-                audio: audio.format_id.clone(),
+            let (width, height, fps) = if tiktok {
+                (None, None, None)
+            } else {
+                (format.width, format.height, format.fps)
+            };
+            if result.iter().any(|profile: &Profile| {
+                profile.kind == kind && (profile.width, profile.height, profile.fps) == (width, height, fps)
+            }) {
+                continue;
             }
-        } else if !has_audio && format.acodec.as_deref() == Some("none") {
-            Source::Silent(format.format_id.clone())
-        } else {
-            continue;
-        };
-        result.push(Profile {
-            id: format!("video-{}", result.len()),
-            kind: "mp4",
-            width,
-            height,
-            fps,
-            silent: matches!(source, Source::Silent(_)),
-            source,
-        });
+            let source = if progressive(format) && format.acodec.is_none() {
+                Source::Progressive(format.format_id.clone())
+            } else if format.aac() || (mkv && format.acodec.as_deref() == Some("opus")) {
+                Source::Combined(format.format_id.clone())
+            } else if let Some(audio) = separate_audio {
+                Source::Separate {
+                    video: format.format_id.clone(),
+                    audio: audio.format_id.clone(),
+                }
+            } else if !has_audio && format.acodec.as_deref() == Some("none") {
+                Source::Silent(format.format_id.clone())
+            } else {
+                continue;
+            };
+            result.push(Profile {
+                id: format!("video-{}", result.len()),
+                kind,
+                width,
+                height,
+                fps,
+                silent: matches!(source, Source::Silent(_)),
+                source,
+            });
+        }
     }
     result.sort_by_key(|profile| std::cmp::Reverse(profile.height.min(profile.width)));
     let audio_track = if tiktok {
@@ -666,12 +679,12 @@ mod tests {
             {"format_id":"http-1234","protocol":"https","ext":"mp4","vcodec":"vp9"}
         ]"#).unwrap();
         for platform in ["Vimeo", "X"] {
-            let options = profiles(&formats, platform);
+            let options = profiles(&formats, platform, false);
             assert_eq!(options.len(), 4);
             assert!(matches!(&options[0].source, Source::Progressive(id) if id == "http-832"));
             assert!(matches!(&options[1].source, Source::Audio(id) if id == "http-832"));
         }
-        assert!(profiles(&formats, "Instagram").is_empty());
+        assert!(profiles(&formats, "Instagram", false).is_empty());
     }
 
     #[test]
@@ -684,7 +697,7 @@ mod tests {
     #[test]
     fn silent_reels_never_offer_an_audio_track() {
         let formats: Vec<Format> = serde_json::from_str(r#"[{"format_id":"dash-1v","protocol":"https","ext":"mp4","width":720,"height":1280,"vcodec":"avc1.4d401f","acodec":"none"}]"#).unwrap();
-        let choices = profiles(&formats, "Instagram");
+        let choices = profiles(&formats, "Instagram", false);
         assert_eq!(choices.len(), 1);
         assert!(choices[0].silent);
     }
@@ -695,7 +708,7 @@ mod tests {
             {"format_id":"audio","protocol":"https","ext":"m4a","vcodec":"none","acodec":"aac"},
             {"format_id":"h264_540p_1-0","protocol":"https","ext":"mp4","width":576,"height":1024,"vcodec":"h264","acodec":"aac"}
         ]"#).unwrap();
-        let choices = profiles(&formats, "TikTok");
+        let choices = profiles(&formats, "TikTok", false);
         assert_eq!(choices.len(), 4);
         assert!(matches!(choices[0].source, Source::Combined(_)));
         assert_eq!(choices[0].width, None);
@@ -718,7 +731,13 @@ mod tests {
             {"format_id":"drm","protocol":"https","ext":"mp4","width":2560,"height":1440,"vcodec":"avc1","acodec":"none","has_drm":"maybe"}
         ]"#;
         let formats: Vec<Format> = serde_json::from_str(data).unwrap();
-        let choices = profiles(&formats, "YouTube");
+        let extended = profiles(&formats, "YouTube", true);
+        let mkv: Vec<_> = extended.iter().filter(|p| p.kind == "mkv").collect();
+        assert_eq!(mkv.len(), 2);
+        assert_eq!(mkv[0].height, Some(1440));
+        assert!(matches!(&mkv[0].source, Source::Separate { video, audio } if video == "271" && audio == "251"));
+        assert_ne!(mkv[1].id, extended.iter().find(|p| p.kind == "mp4").unwrap().id);
+        let choices = profiles(&formats, "YouTube", false);
         assert_eq!(choices.len(), 4);
         assert_eq!(choices[0].height, Some(1080));
         assert!(

@@ -1,24 +1,24 @@
 // No SDK headers needed. Labels are set from the selected language on open.
 1 ICON "olzi.ico"
-101 DIALOGEX 0, 0, 310, 252
+101 DIALOGEX 0, 0, 320, 248
 STYLE 0x80C808C0
 CAPTION "olzi Media Helper"
-FONT 10, "Segoe UI"
+FONT 9, "Segoe UI"
 BEGIN
-    ICON 1, 100, 14, 11, 24, 24
-    LTEXT "olzi Media Helper", 101, 46, 12, 250, 12
-    LTEXT "", 102, 46, 26, 250, 12
-    LTEXT "", 103, 14, 49, 100, 14
-    COMBOBOX 104, 120, 46, 174, 135, 0x50210003
-    CONTROL "", 105, "Button", 0x50010003, 14, 72, 282, 14
-    LTEXT "", 106, 26, 88, 268, 22
-    CONTROL "", 107, "Button", 0x50010003, 14, 115, 282, 14
-    LTEXT "", 108, 26, 131, 268, 22
-    CONTROL "", 109, "Button", 0x50010003, 14, 156, 282, 14
-    LTEXT "", 110, 26, 172, 268, 22
-    LTEXT "", 111, 14, 198, 157, 17
-    COMBOBOX 112, 173, 195, 121, 92, 0x50210003
-    PUSHBUTTON "GitHub", 113, 14, 223, 82, 19
-    PUSHBUTTON "", 2, 134, 223, 76, 19
-    DEFPUSHBUTTON "", 1, 216, 223, 78, 19
+    ICON 1, 100, 14, 11, 22, 22
+    LTEXT "olzi Media Helper", 101, 42, 8, 262, 15
+    LTEXT "", 102, 42, 24, 262, 11
+    LTEXT "", 103, 20, 50, 90, 12
+    COMBOBOX 104, 114, 44, 186, 171, 0x50210213
+    CONTROL "", 105, "Button", 0x50010003, 20, 74, 280, 15
+    LTEXT "", 106, 20, 90, 250, 22
+    CONTROL "", 107, "Button", 0x50010003, 20, 113, 280, 15
+    LTEXT "", 108, 20, 129, 250, 22
+    CONTROL "", 109, "Button", 0x50010003, 20, 152, 280, 15
+    LTEXT "", 110, 20, 168, 250, 22
+    LTEXT "", 111, 20, 196, 159, 12
+    COMBOBOX 112, 184, 190, 116, 92, 0x50210213
+    PUSHBUTTON "GitHub", 113, 12, 218, 66, 21
+    PUSHBUTTON "", 2, 148, 218, 75, 21
+    DEFPUSHBUTTON "", 1, 229, 218, 79, 21
 END

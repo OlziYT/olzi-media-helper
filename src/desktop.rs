@@ -146,10 +146,12 @@ unsafe fn build_menu(language: usize) -> HMENU {
 
 unsafe fn menu(hwnd: HWND, language: usize) -> u32 {
     unsafe {
+        let mut pt = windows_sys::Win32::Foundation::POINT::default();
+        if GetCursorPos(&mut pt) == 0 { return 0; }
+        // Track the taskbar monitor even when its scale differs from the primary display.
+        SetWindowPos(hwnd, null_mut(), pt.x, pt.y, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
         let menu = build_menu(language);
         if menu.is_null() { return 0; }
-        let mut pt = windows_sys::Win32::Foundation::POINT::default();
-        GetCursorPos(&mut pt);
         SetForegroundWindow(hwnd);
         let id = TrackPopupMenu(
             menu,
