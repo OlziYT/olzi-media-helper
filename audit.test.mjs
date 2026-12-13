@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { setupStrings } from './packaging/setup-strings.mjs'
 import { signUpdate } from './windows-update.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
@@ -107,6 +108,31 @@ test('the seven settings translations and Windows shell resources are complete',
   })
   assert.deepEqual(sizes, [16, 20, 24, 32, 40, 48, 64, 128, 256])
   const script = await readFile(join(root, 'packaging/windows.nsi'), 'utf8')
-  assert.match(script, /ExecWait .*olzi-media-helper\.exe" \$\{SETTINGS\}/)
+  const strings = setupStrings(labels)
+  for (const language of Object.values(labels)) {
+    for (const field of ['channel', 'stable', 'beta', 'login', 'update', 'setupHint']) {
+      assert.ok(strings.includes('"' + language[field] + '"'))
+    }
+  }
+  assert.throws(() => setupStrings({ ...labels, en: { ...labels.en, beta: '$0' } }))
+  assert.match(script, /Page custom PreferencesPage PreferencesLeave[\s\S]+MUI_PAGE_INSTFILES/)
+  assert.doesNotMatch(script, /ExecWait .*settings/i)
   assert.doesNotMatch(script, /File .*olzi-media-settings\.exe|SETTINGS_ONLY/)
+})
+
+test('only confirmed Windows installs apply user choices, with stable defaults', async () => {
+  const script = await readFile(join(root, 'packaging/windows.nsi'), 'utf8')
+  const section = name => script.split('Function ' + name)[1].split('FunctionEnd')[0]
+  const page = section('PreferencesPage')
+  const save = section('SavePreferences')
+  assert.match(page, /StrCpy \$Login 1\s+StrCpy \$AutoUpdate 1\s+StrCpy \$BetaUpdates 0/)
+  assert.match(page, /EnableWindow \$UpdateBox 0/)
+  assert.doesNotMatch(page, /WriteReg|DeleteReg/)
+  assert.match(save, /\$Confirmed != 1[\s\S]+\$Automatic == 1\s+Return/)
+  assert.match(save, /!ifdef SIGNED_UPDATES\s+WriteRegDWORD .*"AutoUpdate"/)
+  for (const key of ['AutoUpdate', 'BetaUpdates']) {
+    assert.ok(page.includes('ReadRegDWORD $0 HKCU "${PREFS}" "' + key + '"'))
+    assert.ok(save.includes('WriteRegDWORD HKCU "${PREFS}" "' + key + '" $' + key))
+  }
+  assert.doesNotMatch(save, /CheckHours|Language/)
 })

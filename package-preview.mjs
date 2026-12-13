@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs'
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { setupStrings } from './packaging/setup-strings.mjs'
 import { signUpdate } from './windows-update.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
@@ -111,7 +112,14 @@ async function mac() {
 async function windows() {
   await payload(stage)
   const installer = join(stage, basename(artifact))
+  const capability = execFileSync(join(stage, executable), [
+    '--update-capability', ...(local ? ['--preview'] : []),
+  ], { encoding: 'utf8', windowsHide: true }).trim()
+  if (!['signed', 'disabled'].includes(capability)) throw new Error('Unknown update capability')
+  const labels = JSON.parse(await readFile(join(root, 'packaging/languages.json'), 'utf8'))
+  await writeFile(join(stage, 'options.nsh'), setupStrings(labels))
   const flags = [
+    ...(capability === 'signed' ? ['/DSIGNED_UPDATES'] : []),
     ...(local ? ['/DLOCAL_PREVIEW'] : []),
     `/DPACKAGE_PAYLOAD=${stage}`,
     `/DPACKAGE_VERSION=${version}`,

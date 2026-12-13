@@ -20,7 +20,7 @@ Open **Settings.command** on macOS or **Settings.sh** on Linux, or run `./target
 
 1. Keep the extracted folder in a stable location. Run `node prepare-engines.mjs --desktop` once from this folder. This downloads and verifies the four engines under `target/release/engines`.
 2. With the local toolbox running at `http://127.0.0.1:3000`, use **Start.command** or **Start.sh**. The equivalent command is `./target/release/olzi-media-helper --desktop-preview`. The process stays available until you quit.
-3. Choose your language and beta preference. Click Save to apply changes or Cancel to discard them. After engine setup, you can optionally enable startup at sign-in. This runs the current executable in the background without opening a browser. Disable the option before moving or deleting the folder.
+3. Choose your language and update channel (Stable or Beta). In the portable beta this changes the GitHub releases link only. Click Save to apply changes or Cancel to discard them. After engine setup, you can optionally enable startup at sign-in. This runs the current executable in the background without opening a browser. Disable the option before moving or deleting the folder.
 
 Preferences for preview and stable builds are separate. The companion uses your Windows user registry, Linux user config directory and XDG autostart, or macOS user preferences directory and a per-user LaunchAgent. A desktop session or macOS policy can restrict login items. No system-wide service is installed.
 
