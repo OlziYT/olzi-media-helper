@@ -1,5 +1,7 @@
 ﻿Unicode true
 !include "MUI2.nsh"
+ManifestDPIAware true
+ManifestDPIAwareness PerMonitorV2,PerMonitor
 !define MUI_ICON "olzi.ico"
 !define MUI_UNICON "olzi.ico"
 !include "FileFunc.nsh"
