@@ -6,7 +6,9 @@ use std::io::{self, Read};
 pub(super) fn logo() -> IconData {
     // The 256px resource is the PNG entry of the same ICO used by the installer.
     let bytes = include_bytes!("../packaging/olzi.ico");
-    let offset = u32::from_le_bytes(bytes[146..150].try_into().unwrap()) as usize;
+    let entry = bytes[6..].chunks_exact(16).take(usize::from(u16::from_le_bytes([bytes[4], bytes[5]])))
+        .find(|entry| entry[0] == 0 && entry[1] == 0).expect("256px toolbox icon");
+    let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
     eframe::icon_data::from_png_bytes(&bytes[offset..]).expect("embedded toolbox icon")
 }
 
@@ -113,7 +115,7 @@ pub fn show(preview: bool, from_tray: bool) -> io::Result<()> {
     let name = title(draft.language);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([520.0, 446.0])
+            .with_inner_size([520.0, 464.0])
             .with_min_inner_size([375.0, 350.0])
             .with_icon(logo())
             .with_active(true),
@@ -414,7 +416,7 @@ mod tests {
                         .map(|i| texture(&ctx, LANGS[i], flag(i)))
                         .collect(),
                 };
-                let screen = Rect::from_min_size(Pos2::ZERO, vec2(520., 446.));
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(520., 464.));
                 let output = ctx.run_ui(
                     RawInput {
                         screen_rect: Some(screen),
@@ -431,7 +433,7 @@ mod tests {
                                     LANGS[language]
                                 );
                                 assert!(
-                                    ui.min_rect().bottom() <= screen.bottom(),
+                                    ui.min_rect().bottom() <= screen.bottom() - 22.0,
                                     "height: {}",
                                     LANGS[language]
                                 );
@@ -439,6 +441,7 @@ mod tests {
                     },
                 );
                 assert!(!output.shapes.is_empty());
+                output.drop_without_applying_deltas();
                 assert_eq!(state.draft, draft);
             }
         }
