@@ -1,5 +1,11 @@
-name: Monitor media engines
+name: Monitor dependencies and media engines
 on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - runtime-lock.json
+      - .github/workflows/engines.yml
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -8,6 +14,26 @@ permissions:
   contents: read
 
 jobs:
+  rustsec:
+    name: Audit locked Rust dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check RustSec advisories and yanked packages
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          tool=cargo-audit-x86_64-unknown-linux-musl-v0.23.0
+          curl --fail --silent --show-error --location --retry 2 --proto =https --proto-redir =https \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$tool.tgz" -o "$tool.tgz"
+          echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  $tool.tgz" | sha256sum --check
+          tar -xzf "$tool.tgz" "$tool/cargo-audit"
+          "./$tool/cargo-audit" audit --file "$GITHUB_WORKSPACE/Cargo.lock" --deny yanked
+
   versions:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
