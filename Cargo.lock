@@ -2550,7 +2550,7 @@ dependencies = [
 
 [[package]]
 name = "olzi-media-helper"
-version = "0.3.1-beta.3"
+version = "1.0.0"
 dependencies = [
  "axum",
  "base64",

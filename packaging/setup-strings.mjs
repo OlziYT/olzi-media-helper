@@ -12,7 +12,7 @@ export function setupStrings(labels) {
   const lines = []
   for (const [locale, language] of Object.entries(locales)) {
     for (const field of fields) {
-      const text = labels[locale]?.[field]
+      const text = labels[locale]?.[field === 'login' ? 'loginWindows' : field]
       if (!text?.trim() || /["$\r\n\0]/.test(text)) {
         throw new Error(`Invalid installer translation: ${locale}.${field}`)
       }

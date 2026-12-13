@@ -17,7 +17,7 @@ ManifestDPIAwareness PerMonitorV2,PerMonitor
   !define APP_NAME "olzi Media Helper"
   !define SCHEME "olzi-media"
   !define LAUNCH "--desktop"
-  !define FROM_PAGE "--desktop"
+  !define FROM_PAGE "--from-page"
   !define BACKGROUND "--background"
   !define PREFS "Software\olzi\MediaHelper"
 !endif
