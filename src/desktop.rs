@@ -78,7 +78,7 @@ pub fn start(app: Shared, url: String) -> io::Result<Tray> {
                 if msg.message == REFRESH { Shell_NotifyIconW(NIM_ADD,&tray); continue; }
                 let action = match msg.message {
                     SHOW => TOOLBOX,
-                    EVENT if msg.lParam as u32 == WM_LBUTTONUP => SETTINGS,
+                    EVENT if matches!(msg.lParam as u32, WM_LBUTTONUP | WM_LBUTTONDBLCLK) => SETTINGS,
                     EVENT if msg.lParam as u32 == WM_RBUTTONUP => menu(hwnd,settings::language(preview)),
                     _ => {TranslateMessage(&msg);DispatchMessageW(&msg);continue;}
                 };

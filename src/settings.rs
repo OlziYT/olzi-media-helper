@@ -13,11 +13,12 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const LANGS: [&str; 8] = ["", "en", "fr", "es", "pt", "it", "de", "id"];
 const HOURS: [u32; 3] = [6, 24, 168];
 static WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
+const REVEAL: u32 = WM_APP + 20;
 
 pub fn focus() {
     let hwnd = WINDOW.load(Ordering::Acquire);
     if !hwnd.is_null() {
-        unsafe { SetForegroundWindow(hwnd); }
+        unsafe { PostMessageW(hwnd, REVEAL, 0, 0); }
     }
 }
 
@@ -190,7 +191,7 @@ impl Dialog {
 thread_local! {
     static STATE: std::cell::Cell<Option<Dialog>> = const { std::cell::Cell::new(None) };
 }
-unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, _lp: LPARAM) -> isize {
+unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
     unsafe {
         let Some(mut d) = STATE.get() else { return 0; };
         let index = |id| SendDlgItemMessageW(hwnd,id,CB_GETCURSEL,0,0) as usize;
@@ -211,6 +212,18 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, _lp: LPARA
                 d.dark = dark_mode();
                 STATE.set(Some(d));
                 d.theme(hwnd);
+                // A background launch can supply SW_HIDE for the first ShowWindow.
+                // Wait for DialogBox to finish its initial show before bringing it up.
+                if lp != 0 { PostMessageW(hwnd, REVEAL, 0, 0); }
+            }
+            REVEAL => {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                if IsWindowVisible(hwnd) == 0 {
+                    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                }
+                SetForegroundWindow(hwnd);
             }
             WM_SETTINGCHANGE => {
                 d.dark = dark_mode();
@@ -267,7 +280,7 @@ pub fn show(preview: bool) -> io::Result<()> {
     let dialog = Dialog { preview, signed: crate::update::key(preview).is_some(), dark: false, language: language(preview) };
     STATE.set(Some(dialog));
     let result = unsafe {
-        DialogBoxParamW(GetModuleHandleW(null()),101usize as _,null_mut(),Some(procedure),0)
+        DialogBoxParamW(GetModuleHandleW(null()),101usize as _,null_mut(),Some(procedure),1)
     };
     WINDOW.store(null_mut(), Ordering::Release);
     STATE.set(None);
@@ -301,6 +314,29 @@ pub fn record_check(preview: bool, policy: Updates) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_can_be_revealed_after_a_hidden_launch() {
+        STATE.set(Some(Dialog { preview: true, signed: false, dark: false, language: 2 }));
+        unsafe {
+            let hwnd = CreateDialogParamW(
+                GetModuleHandleW(null()), 101usize as _, null_mut(), Some(procedure), 1,
+            );
+            assert!(!hwnd.is_null());
+            ShowWindow(hwnd, SW_HIDE);
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            let mut msg = MSG::default();
+            assert_ne!(PeekMessageW(&mut msg, hwnd, REVEAL, REVEAL, PM_REMOVE), 0);
+            DispatchMessageW(&msg);
+            assert_ne!(IsWindowVisible(hwnd), 0);
+            ShowWindow(hwnd, SW_HIDE);
+            SendMessageW(hwnd, REVEAL, 0, 0);
+            assert_ne!(IsWindowVisible(hwnd), 0);
+            DestroyWindow(hwnd);
+        }
+        STATE.set(None);
+        WINDOW.store(null_mut(), Ordering::Release);
+    }
+
     #[test]
     fn native_dialog_handles_translation_and_update_controls() {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
