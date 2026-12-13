@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod engine_setup;
 #[cfg(target_os = "linux")]
 mod linux_tray;
 #[cfg(target_os = "macos")]
@@ -426,6 +428,10 @@ fn default_download_dir() -> Option<PathBuf> {
 // Downloads and encoding happen in separate processes, not on runtime workers.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first = std::env::args_os().nth(1).unwrap_or_default();
+    #[cfg(windows)]
+    if first == "--prepare-engines" {
+        return engine_setup::prepare();
+    }
     // The packager must ask the actual binary, not infer capability from its environment.
     #[cfg(windows)]
     if first == "--update-capability" {
