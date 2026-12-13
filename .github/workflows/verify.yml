@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          lipo -verify_arch arm64 target/release/olzi-media-helper
+          lipo target/release/olzi-media-helper -verify_arch arm64
           swiftc packaging/check-window.swift -o "$RUNNER_TEMP/check-window"
           target/release/olzi-media-helper --settings-preview &
           pid=$!
