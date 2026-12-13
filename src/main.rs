@@ -25,7 +25,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -117,6 +117,35 @@ impl IntoResponse for ApiError {
 struct PairRequest {
     challenge: String,
     proof: Option<String>,
+}
+
+fn sha256(input: impl std::io::Read) -> std::io::Result<(u64, String)> {
+    use sha2::Digest;
+    use std::io::{BufRead, BufReader};
+
+    let mut reader = BufReader::with_capacity(64 * 1024, input);
+    let mut digest = Sha256::new();
+    let mut size = 0u64;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok((size, hex::encode(digest.finalize())));
+        }
+        let n = chunk.len();
+        digest.update(chunk);
+        size += n as u64;
+        reader.consume(n);
+    }
+}
+
+#[test]
+fn hashes_empty_and_multi_buffer_inputs() {
+    use sha2::Digest;
+    for len in [0, 65536, 65537, 150000] {
+        let data = vec![0x42u8; len];
+        let expected = hex::encode(Sha256::digest(&data));
+        assert_eq!(sha256(&data[..]).unwrap(), (len as u64, expected));
+    }
 }
 
 fn mac(secret: &[u8], purpose: &str, challenge: &str) -> Hmac<Sha256> {

@@ -3,7 +3,6 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,9 +28,9 @@ struct Asset {
 }
 
 fn matches(path: &Path, digest: &str) -> bool {
-    let Ok(mut input) = File::open(path) else { return false };
-    let mut hash = Sha256::new();
-    io::copy(&mut input, &mut hash).is_ok() && hex::encode(hash.finalize()) == digest
+    File::open(path)
+        .and_then(crate::sha256)
+        .is_ok_and(|(_, actual)| actual == digest)
 }
 
 pub fn prepare() -> Result<PathBuf, Box<dyn std::error::Error>> {

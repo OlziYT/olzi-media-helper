@@ -1,8 +1,9 @@
 use crate::{Shared, settings};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -181,10 +182,8 @@ fn validated(
         .share_mode(1)
         .open(&path)
         .ok()?;
-    let mut hash = Sha256::new();
-    if io::copy(&mut locked, &mut hash).ok()? != item.size
-        || hex::encode(hash.finalize()) != item.sha256
-    {
+    let (size, digest) = crate::sha256(&mut locked).ok()?;
+    if size != item.size || digest != item.sha256 {
         return None;
     }
     Some((path, locked))

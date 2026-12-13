@@ -1,6 +1,6 @@
 # olzi Media Helper
 
-[![Build and verify](https://github.com/OlziYT/olzi-media-helper/actions/workflows/verify.yml/badge.svg?event=pull_request)](https://github.com/OlziYT/olzi-media-helper/actions/workflows/verify.yml)
+[![Release build](https://github.com/OlziYT/olzi-media-helper/actions/workflows/verify.yml/badge.svg?event=push)](https://github.com/OlziYT/olzi-media-helper/actions/workflows/verify.yml?query=event%3Apush)
 
 The desktop companion for **olzi Super Duper Tool Box**. Save public videos as MP4 or MKV, or extract audio as MP3, WAV or FLAC.
 
