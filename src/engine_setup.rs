@@ -1,5 +1,6 @@
 //! Windows online installer. Inputs are fixed at build time.
 use serde::Deserialize;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -26,9 +27,8 @@ struct Asset {
 }
 
 fn verify(path: &Path, expected: &str) -> Result<()> {
-    let mut hash = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hash)?;
-    if hex::encode(hash.finalize()) != expected {
+    let (_, digest) = crate::sha256(File::open(path)?)?;
+    if digest != expected {
         return Err("Engine checksum mismatch".into());
     }
     Ok(())

@@ -11,6 +11,10 @@ updates:
     cooldown:
       default-days: 3
     groups:
+      # Hmac<Sha256> requires both crates to use the same digest traits.
+      rustcrypto:
+        applies-to: version-updates
+        patterns: ['hmac', 'sha2']
       rust-maintenance:
         applies-to: version-updates
         patterns: ['*']
