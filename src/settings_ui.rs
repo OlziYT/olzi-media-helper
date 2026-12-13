@@ -3,6 +3,8 @@ use super::{HOURS, LANGS, Preferences, label, signed, system_language};
 use eframe::egui::{self, *};
 use std::io::{self, Read};
 
+const STARTUP_LABEL: &str = if cfg!(windows) { "loginWindows" } else { "login" };
+
 pub(super) fn logo() -> IconData {
     // The 256px resource is the PNG entry of the same ICO used by the installer.
     let bytes = include_bytes!("../packaging/olzi.ico");
@@ -326,7 +328,7 @@ impl WindowState {
         switch(
             ui,
             &mut self.draft.login,
-            tr("login"),
+            tr(STARTUP_LABEL),
             tr("loginHint"),
             true,
         );
@@ -505,7 +507,7 @@ mod tests {
                 for (caption, anchor, expected) in [
                     ("olzi Media Helper", A::LEFT_CENTER, pos2(69., 32.)),
                     (label(language, "language"), A::LEFT_CENTER, pos2(22., 96.)),
-                    (label(language, "login"), A::LEFT_CENTER, pos2(22., 139.)),
+                    (label(language, STARTUP_LABEL), A::LEFT_CENTER, pos2(22., 139.)),
                     (label(language, "update"), A::LEFT_CENTER, pos2(22., 210.)),
                     (label(language, "channel"), A::LEFT_CENTER, pos2(22., 288.)),
                     (label(language, "frequency"), A::LEFT_CENTER, pos2(22., 359.)),

@@ -114,10 +114,13 @@ test('the seven settings translations and Windows shell resources are complete',
   const script = await readFile(join(root, 'packaging/windows.nsi'), 'utf8')
   const strings = setupStrings(labels)
   for (const language of Object.values(labels)) {
-    for (const field of ['channel', 'stable', 'beta', 'login', 'update', 'setupHint']) {
+    assert.match(language.loginWindows, /\bWindows\b/)
+    assert.ok(!language.login.includes('Windows'))
+    for (const field of ['channel', 'stable', 'beta', 'loginWindows', 'update', 'setupHint']) {
       assert.ok(strings.includes('"' + language[field] + '"'))
     }
   }
+  assert.ok(strings.includes('LangString Setup_login ${LANG_FRENCH} "Démarrer avec Windows"'))
   assert.throws(() => setupStrings({ ...labels, en: { ...labels.en, beta: '$0' } }))
   assert.match(script, /Page custom PreferencesPage PreferencesLeave[\s\S]+MUI_PAGE_INSTFILES/)
   assert.doesNotMatch(script, /ExecWait .*settings/i)
