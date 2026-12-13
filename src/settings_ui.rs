@@ -233,6 +233,41 @@ fn switch(ui: &mut Ui, value: &mut bool, name: &str, hint: &str, enabled: bool) 
     });
 }
 
+fn releases_link(ui: &mut Ui, beta: bool, accent: Color32) {
+    let url = if beta {
+        "https://github.com/OlziYT/olzi-media-helper/releases"
+    } else {
+        "https://github.com/OlziYT/olzi-media-helper/releases/latest"
+    };
+    // Keep the text and vector arrow in one keyboard and pointer target.
+    let (rect, response) = ui.allocate_exact_size(vec2(76.0, 37.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Link, true, "GitHub"));
+    let painter = ui.painter();
+    let text = painter.text(
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        "GitHub",
+        FontId::proportional(14.0),
+        accent,
+    );
+    let tip = text.right_center() + vec2(15.0, -4.5);
+    let stroke = Stroke::new(1.5, accent);
+    painter.line_segment([tip + vec2(-9.0, 9.0), tip], stroke);
+    painter.add(Shape::line(
+        vec![tip - vec2(8.0, 0.0), tip, tip + vec2(0.0, 8.0)],
+        stroke,
+    ));
+    if response.hovered() || response.has_focus() {
+        painter.hline(text.x_range(), text.bottom() + 1.0, (1.0, accent));
+    }
+    if response.clicked() {
+        let _ = crate::open_browser(url);
+    }
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(url);
+}
+
 impl WindowState {
     fn body(&mut self, ui: &mut Ui) {
         let language = self.draft.language;
@@ -329,20 +364,7 @@ impl WindowState {
         ui.horizontal(|ui| {
             let compact = ui.available_width() < 420.0;
             let size = vec2(if compact { 98.0 } else { 120.0 }, 37.0);
-            if ui
-                .add_sized(
-                    vec2(if compact { 76.0 } else { 100.0 }, 37.0),
-                    Button::new(RichText::new("GitHub").color(accent)).corner_radius(6),
-                )
-                .clicked()
-            {
-                let url = if self.draft.updates.beta {
-                    "https://github.com/OlziYT/olzi-media-helper/releases"
-                } else {
-                    "https://github.com/OlziYT/olzi-media-helper/releases/latest"
-                };
-                let _ = crate::open_browser(url);
-            }
+            releases_link(ui, self.draft.updates.beta, accent);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ink = if ui.visuals().dark_mode {
                     Color32::from_rgb(27, 30, 44)
@@ -394,6 +416,12 @@ mod tests {
     use super::*;
     #[test]
     fn renders_all_languages_and_themes_without_opening_a_window() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            check_layout(scale);
+        }
+    }
+
+    fn check_layout(scale: f32) {
         let ctx = Context::default();
         for theme in [Theme::Light, Theme::Dark] {
             ctx.set_theme(theme);
@@ -417,11 +445,17 @@ mod tests {
                         .collect(),
                 };
                 let screen = Rect::from_min_size(Pos2::ZERO, vec2(520., 464.));
+                let mut input = RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
                 let output = ctx.run_ui(
-                    RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    },
+                    input,
                     |ui| {
                         CentralPanel::default()
                             .frame(Frame::new().inner_margin(22))
@@ -440,7 +474,36 @@ mod tests {
                             });
                     },
                 );
-                assert!(!output.shapes.is_empty());
+                assert_eq!(output.pixels_per_point, scale);
+                // Compare the same control anchors in logical points on every OS.
+                use Align2 as A;
+                for (caption, anchor, expected) in [
+                    ("olzi Media Helper", A::LEFT_CENTER, pos2(69., 32.)),
+                    (label(language, "language"), A::LEFT_CENTER, pos2(22., 91.)),
+                    (label(language, "login"), A::LEFT_CENTER, pos2(22., 139.)),
+                    (label(language, "update"), A::LEFT_CENTER, pos2(22., 210.)),
+                    (label(language, "beta"), A::LEFT_CENTER, pos2(22., 281.)),
+                    (label(language, "frequency"), A::LEFT_CENTER, pos2(22., 354.)),
+                    ("GitHub", A::LEFT_CENTER, pos2(22., 411.)),
+                    (label(language, "cancel"), A::CENTER_CENTER, pos2(310., 411.)),
+                    (label(language, "save"), A::CENTER_CENTER, pos2(438., 411.)),
+                ] {
+                    let bounds = output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            Shape::Text(t) if t.galley.text() == caption => {
+                                Some(Rect::from_min_size(t.pos, t.galley.size()))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {caption}"));
+                    let actual = anchor.pos_in_rect(&bounds);
+                    assert!(
+                        actual.distance(expected) < 2.0,
+                        "{caption} at {scale}x: {actual:?}, expected {expected:?}"
+                    );
+                }
                 output.drop_without_applying_deltas();
                 assert_eq!(state.draft, draft);
             }
