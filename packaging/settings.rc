@@ -1,24 +1,2 @@
-// No SDK headers needed. Labels are set from the selected language on open.
+// The cross-platform settings window uses the same embedded icon.
 1 ICON "olzi.ico"
-101 DIALOGEX 0, 0, 320, 248
-STYLE 0x80C808C0
-CAPTION "olzi Media Helper"
-FONT 9, "Segoe UI"
-BEGIN
-    ICON 1, 100, 14, 11, 22, 22
-    LTEXT "olzi Media Helper", 101, 42, 8, 262, 15
-    LTEXT "", 102, 42, 24, 262, 11
-    LTEXT "", 103, 20, 50, 90, 12
-    COMBOBOX 104, 114, 44, 186, 171, 0x50210213
-    CONTROL "", 105, "Button", 0x50010003, 20, 74, 280, 15
-    LTEXT "", 106, 20, 90, 250, 22
-    CONTROL "", 107, "Button", 0x50010003, 20, 113, 280, 15
-    LTEXT "", 108, 20, 129, 250, 22
-    CONTROL "", 109, "Button", 0x50010003, 20, 152, 280, 15
-    LTEXT "", 110, 20, 168, 250, 22
-    LTEXT "", 111, 20, 196, 159, 12
-    COMBOBOX 112, 184, 190, 116, 92, 0x50210213
-    PUSHBUTTON "GitHub", 113, 12, 218, 66, 21
-    PUSHBUTTON "", 2, 148, 218, 75, 21
-    DEFPUSHBUTTON "", 1, 229, 218, 79, 21
-END

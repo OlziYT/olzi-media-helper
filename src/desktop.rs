@@ -83,7 +83,7 @@ pub fn start(app: Shared, url: String) -> io::Result<Tray> {
                     _ => {TranslateMessage(&msg);DispatchMessageW(&msg);continue;}
                 };
                 match action {
-                    SETTINGS => settings::open(&app),
+                    SETTINGS => settings::open(&app, || {}),
                     TOOLBOX => {let _ = crate::open_browser(&url);}
                     QUIT => {
                         let mut work = app.work.blocking_lock();

@@ -10,6 +10,7 @@ if (!host) throw new Error('Missing Rust target')
 const metadata = JSON.parse(execFileSync('cargo', [
   'metadata', '--locked', '--offline', '--format-version', '1', '--filter-platform', host,
 ], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }))
+const apache = metadata.packages.find(pkg => pkg.name === 'serde')
 const root = metadata.packages.find(pkg => pkg.id === metadata.resolve.root)
 if (root?.name !== 'olzi-media-helper' || !/^0\.3\.1-beta\.[1-9]\d*$/.test(root.version)) {
   throw new Error('Expected a 0.3.1 beta')
@@ -28,6 +29,15 @@ for (const tool of ['yt-dlp', 'deno', 'ffmpeg', 'ffprobe']) {
   await writeFile(join(name, 'fixtures', tool), '')
 }
 
+// Both launchers use the binary from this archive and only fixed actions.
+for (const [label, flag] of [['Settings', '--settings-preview'], ['Start', '--desktop-preview']]) {
+  const script = join(name, label + (process.platform === 'darwin' ? '.command' : '.sh'))
+  await writeFile(script, `#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+exec ./target/release/olzi-media-helper ${flag}
+`, { mode: 0o755 })
+}
+
 // Include the actual notices from the exact crates used for this target.
 const credits = ['# Rust dependencies', '', 'Each unmodified dependency has its own terms. Source downloads are linked below.', '']
 for (const pkg of metadata.packages) {
@@ -36,11 +46,30 @@ for (const pkg of metadata.packages) {
   const dir = dirname(pkg.manifest_path)
   const files = (await readdir(dir, { withFileTypes: true }))
     .filter(file => file.isFile() && /^(licen[cs]e|copying|notice)/i.test(file.name))
-  if (!files.length) throw new Error(`Missing license for ${pkg.name}`)
+
   const id = `${pkg.name}-${pkg.version}`
   const dest = join(name, 'licenses', id)
   await mkdir(dest, { recursive: true })
   for (const file of files) await copyFile(join(dir, file.name), join(dest, file.name))
+  // Some workspace crates distribute their licenses at the upstream repository
+  // root only. Include the applicable text offline and fail on unknown cases.
+  if (!files.length) {
+    if (pkg.license?.includes('Apache-2.0') && apache) {
+      await copyFile(join(dirname(apache.manifest_path), 'LICENSE-APACHE'), join(dest, 'LICENSE-APACHE'))
+    }
+    else if (pkg.license === 'MIT' && ['https://github.com/madsmtm/objc2', 'http://github.com/SSheldon/rust-dispatch'].includes(pkg.repository)) {
+      await copyFile('packaging/apple-mit.txt', join(dest, 'LICENSE-MIT'))
+    }
+    else if (pkg.name === 'ksni' && pkg.license === 'Unlicense') {
+      await copyFile('packaging/ksni-unlicense.txt', join(dest, 'UNLICENSE'))
+    }
+    else throw new Error(`Missing license for ${pkg.name}`)
+  }
+  if (pkg.name === 'epaint_default_fonts') {
+    for (const file of await readdir(join(dir, 'fonts'))) {
+      if (file.endsWith('.txt')) await copyFile(join(dir, 'fonts', file), join(dest, file))
+    }
+  }
   credits.push(`- [${id}](licenses/${id}/) · ${pkg.license} · [Source](https://crates.io/api/v1/crates/${pkg.name}/${pkg.version}/download)`)
 }
 await writeFile(join(name, 'THIRD-PARTY.md'), credits.join('\n') + '\n')

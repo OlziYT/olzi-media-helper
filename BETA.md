@@ -1,6 +1,6 @@
 # Portable beta for testers
 
-Use the Linux x64 or Apple silicon archive from the [official prereleases](https://github.com/OlziYT/olzi-media-helper/releases). These command-line builds have no installer or automatic updates. Windows distribution is suspended while a detection is investigated. Keep system protections enabled. Stop if your system blocks a file.
+Use the Linux x64 or Apple silicon archive from the [official prereleases](https://github.com/OlziYT/olzi-media-helper/releases). These portable builds have no installer or automatic updates. The shared window and desktop launchers are available in builds containing the new settings code. Windows distribution is suspended while a detection is investigated. Keep system protections enabled. Stop if your system blocks a file.
 
 ## Verify the archive
 
@@ -13,6 +13,16 @@ gh attestation verify <archive> --repo OlziYT/olzi-media-helper --signer-workflo
 ## Run the offline test
 
 Extract the archive into a new directory. From inside the extracted folder, use Node.js 24 to run `node smoke-test.mjs fixtures`. This starts the companion on the loopback interface, checks pairing, access controls and shutdown, and exits. Empty engine files stand in for external programs. No media or website is required.
+
+## Desktop mode for development builds
+
+Open **Settings.command** on macOS or **Settings.sh** on Linux, or run `./target/release/olzi-media-helper --settings-preview`. Settings work offline, even before engine setup. An OpenGL-capable desktop is required. Linux supports X11 and Wayland. The tray uses StatusNotifierItem over D-Bus. On desktops without a host, use the Settings launcher.
+
+1. Keep the extracted folder in a stable location. Run `node prepare-engines.mjs --desktop` once from this folder. This downloads and verifies the four engines under `target/release/engines`.
+2. With the local toolbox running at `http://127.0.0.1:3000`, use **Start.command** or **Start.sh**. The equivalent command is `./target/release/olzi-media-helper --desktop-preview`. The process stays available until you quit.
+3. Choose your language and beta preference. Click Save to apply changes or Cancel to discard them. After engine setup, you can optionally enable startup at sign-in. This runs the current executable in the background without opening a browser. Disable the option before moving or deleting the folder.
+
+Preferences for preview and stable builds are separate. The companion uses your Windows user registry, Linux user config directory and XDG autostart, or macOS user preferences directory and a per-user LaunchAgent. A desktop session or macOS policy can restrict login items. No system-wide service is installed.
 
 ## Try the development page
 

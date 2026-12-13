@@ -1,295 +1,446 @@
-//! Paint native controls only while Settings is open. The dialog manager still
-//! owns keyboard navigation, accessibility, hit testing and per-monitor layout.
-use super::*;
-use windows_sys::Win32::{
-    Foundation::RECT,
-    UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled},
-         Shell::{DefSubclassProc, SetWindowSubclass}},
-};
+//! Shared, on-demand settings window. No embedded browser or network resources.
+use super::{HOURS, LANGS, Preferences, label, signed, system_language};
+use eframe::egui::{self, *};
+use std::io::{self, Read};
 
-#[derive(Clone, Copy)]
-pub(super) struct Palette {
-    pub bg: u32, pub text: u32, pub muted: u32, pub field: u32, pub line: u32, pub accent: u32, pub ink: u32,
+pub(super) fn logo() -> IconData {
+    // The 256px resource is the PNG entry of the same ICO used by the installer.
+    let bytes = include_bytes!("../packaging/olzi.ico");
+    let offset = u32::from_le_bytes(bytes[146..150].try_into().unwrap()) as usize;
+    eframe::icon_data::from_png_bytes(&bytes[offset..]).expect("embedded toolbox icon")
 }
 
-pub(super) fn palette(dark: bool) -> Palette {
+fn texture(ctx: &Context, name: &str, icon: IconData) -> TextureHandle {
+    ctx.load_texture(
+        name,
+        ColorImage::from_rgba_unmultiplied([icon.width as _, icon.height as _], &icon.rgba),
+        TextureOptions::LINEAR,
+    )
+}
+
+// Render the small circular marks once at triple resolution, including an
+// antialiased edge. A flag never replaces the translated language name.
+fn flag(index: usize) -> IconData {
+    let mut rgba = Vec::with_capacity(48 * 48 * 4);
+    let red = [222, 43, 59];
+    let white = [255, 255, 255];
+    let blue = [27, 62, 151];
+    let gold = [255, 205, 0];
+    for y in 0..48i32 {
+        for x in 0..48i32 {
+            let color = match index {
+                2 | 5 => {
+                    if x < 16 {
+                        if index == 2 { blue } else { [0, 146, 83] }
+                    } else if x < 32 {
+                        white
+                    } else {
+                        red
+                    }
+                }
+                3 => {
+                    if !(12..36).contains(&y) || ((13..20).contains(&x) && (20..30).contains(&y)) {
+                        red
+                    } else {
+                        gold
+                    }
+                }
+                4 => {
+                    if (x - 20).pow(2) + (y - 24).pow(2) < 60 {
+                        if (x - 20).abs() < 4 && (y - 24).abs() < 5 {
+                            white
+                        } else {
+                            gold
+                        }
+                    } else if x < 20 {
+                        [0, 118, 0]
+                    } else {
+                        red
+                    }
+                }
+                6 => {
+                    if y < 16 {
+                        [25, 25, 25]
+                    } else if y < 32 {
+                        red
+                    } else {
+                        gold
+                    }
+                }
+                7 => {
+                    if y < 24 {
+                        red
+                    } else {
+                        white
+                    }
+                }
+                _ => {
+                    if x < 24 && y < 26 {
+                        if x % 6 < 2 && y % 6 < 2 { white } else { blue }
+                    } else if (y * 13 / 48) % 2 == 0 {
+                        red
+                    } else {
+                        white
+                    }
+                }
+            };
+            let r = (x as f32 - 23.5).hypot(y as f32 - 23.5);
+            rgba.extend(color);
+            rgba.push((255.0 * (24.0 - r).clamp(0.0, 1.0)) as u8);
+        }
+    }
+    IconData {
+        rgba,
+        width: 48,
+        height: 48,
+    }
+}
+
+struct WindowState {
+    preview: bool,
+    draft: Preferences,
+    logo: TextureHandle,
+    flags: Vec<TextureHandle>,
+    failed: bool,
+}
+fn title(lang: usize) -> String {
+    format!("olzi Media Helper · {}", label(lang, "settings"))
+}
+
+pub fn show(preview: bool, from_tray: bool) -> io::Result<()> {
+    let mut draft = Preferences::load(preview);
+    draft.updates.automatic &= signed(preview);
+    let name = title(draft.language);
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_inner_size([520.0, 446.0])
+            .with_min_inner_size([375.0, 350.0])
+            .with_icon(logo())
+            .with_active(true),
+        centered: true,
+        persist_window: false,
+        ..Default::default()
+    };
+    eframe::run_native(
+        &name,
+        options,
+        Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            ctx.set_theme(ThemePreference::System);
+            if from_tray {
+                let focus = ctx.clone();
+                std::thread::spawn(move || {
+                    let mut input = io::stdin().lock();
+                    let mut command = [0];
+                    while input.read_exact(&mut command).is_ok() {
+                        if command == [b'F'] {
+                            focus.send_viewport_cmd(ViewportCommand::Minimized(false));
+                            focus.send_viewport_cmd(ViewportCommand::Focus);
+                        }
+                    }
+                });
+            }
+            Ok(Box::new(WindowState {
+                preview,
+                draft,
+                failed: false,
+                logo: texture(&ctx, "logo", logo()),
+                flags: (0..LANGS.len())
+                    .map(|i| {
+                        texture(
+                            &ctx,
+                            LANGS[i],
+                            flag(if i == 0 { system_language() } else { i }),
+                        )
+                    })
+                    .collect(),
+            }))
+        }),
+    )
+    .map_err(|e| io::Error::other(e.to_string()))
+}
+
+fn colors(dark: bool) -> [Color32; 5] {
     if dark {
-        Palette { bg: 0x211c1a, text: 0xf9f6f5, muted: 0xcbbfbd, field: 0x362e2b,
-            line: 0x584b47, accent: 0xf3bbaf, ink: 0x301b20 }
+        [0x1a1c21, 0x2b2e36, 0xf5f6f9, 0xbdbfcb, 0xafbbf3]
     } else {
-        Palette { bg: 0xfaf8f8, text: 0x2a2022, muted: 0x6a5a58, field: 0xffffff,
-            line: 0xe0d7d6, accent: 0x994e61, ink: 0xffffff }
+        [0xf8f8fa, 0xffffff, 0x22202a, 0x585a6a, 0x614e99]
     }
+    .map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))
 }
 
-pub(super) fn high_contrast() -> bool {
-    let mut hc = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
-    unsafe {
-        SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, (&raw mut hc).cast(), 0) == 0
-            || hc.dwFlags & HCF_HIGHCONTRASTON != 0
-    }
-}
-
-fn px(hwnd: HWND, value: i32) -> i32 {
-    (value * unsafe { GetDpiForWindow(hwnd) } as i32 + 48) / 96
-}
-
-pub(super) unsafe fn size_lists(hwnd: HWND) {
-    unsafe {
-        for id in [LANGUAGE, FREQUENCY] {
-            for index in [usize::MAX, 0] {
-                SendDlgItemMessageW(hwnd, id, CB_SETITEMHEIGHT, index, px(hwnd, 27) as isize);
+fn switch(ui: &mut Ui, value: &mut bool, name: &str, hint: &str, enabled: bool) {
+    let [_, field, text, muted, accent] = colors(ui.visuals().dark_mode);
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(vec2(width, 61.0), Layout::left_to_right(Align::Min), |ui| {
+        ui.set_min_height(66.0);
+        ui.allocate_ui_with_layout(
+            vec2(width - 44.0, 0.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_width(width - 44.0);
+                ui.label(
+                    RichText::new(name)
+                        .color(if enabled { text } else { muted })
+                        .size(14.0),
+                );
+                ui.add_space(3.0);
+                ui.label(RichText::new(hint).color(muted).size(12.5));
+            },
+        );
+        ui.add_enabled_ui(enabled, |ui| {
+            let (rect, mut response) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
+            if response.clicked() {
+                *value = !*value;
+                response.mark_changed();
             }
-        }
-    }
+            response
+                .widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, enabled, *value, name));
+            let on = *value;
+            let border = if response.has_focus() || response.hovered() || on {
+                accent
+            } else {
+                muted.gamma_multiply(0.5)
+            };
+            ui.painter().rect(
+                rect,
+                10.0,
+                if on { accent } else { field },
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+            let x = if on {
+                rect.right() - 10.0
+            } else {
+                rect.left() + 10.0
+            };
+            ui.painter().circle_filled(
+                pos2(x, rect.center().y),
+                6.5,
+                if on {
+                    if ui.visuals().dark_mode {
+                        field
+                    } else {
+                        Color32::WHITE
+                    }
+                } else {
+                    muted
+                },
+            );
+        });
+    });
 }
 
-pub(super) unsafe fn install(hwnd: HWND) {
-    unsafe {
-        for id in [100, 101, LANGUAGE, FREQUENCY, STARTUP, AUTO, BETA, RELEASES, IDOK, IDCANCEL] {
-            SetWindowSubclass(GetDlgItem(hwnd,id), Some(control), id as usize, 0);
+impl WindowState {
+    fn body(&mut self, ui: &mut Ui) {
+        let language = self.draft.language;
+        let tr = |key| label(language, key);
+        let [_, field, text, muted, accent] = colors(ui.visuals().dark_mode);
+        let signed = signed(self.preview);
+        ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+        ui.spacing_mut().button_padding = vec2(10.0, 7.0);
+        ui.style_mut().visuals.override_text_color = Some(text);
+        ui.style_mut().visuals.widgets.inactive.weak_bg_fill = field;
+        ui.horizontal(|ui| {
+            ui.add(Image::new(&self.logo).fit_to_exact_size(Vec2::splat(35.0)));
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("olzi Media Helper").size(18.0).strong());
+                ui.label(
+                    RichText::new(env!("CARGO_PKG_VERSION"))
+                        .color(muted)
+                        .size(12.0),
+                );
+            });
+        });
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            let description = ui.label(tr("language"));
+            let width = ui.available_width().min(300.0);
+            ui.add_space((ui.available_width() - width).max(0.0));
+            let item = |i: usize| {
+                let name = if i == 0 {
+                    format!("{} · {}", tr("system"), label(0, "name"))
+                } else {
+                    label(i, "name").to_owned()
+                };
+                (
+                    Image::new(&self.flags[i]).fit_to_exact_size(Vec2::splat(17.0)),
+                    name,
+                )
+            };
+            ComboBox::from_id_salt("language")
+                .width(width)
+                .height(315.0)
+                .selected_text(item(language))
+                .show_ui(ui, |ui| {
+                    for i in 0..LANGS.len() {
+                        if ui.selectable_label(language == i, item(i)).clicked() {
+                            self.draft.language = i;
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Title(title(i)));
+                        }
+                    }
+                })
+                .response
+                .labelled_by(description.id);
+        });
+        ui.add_space(14.0);
+        switch(
+            ui,
+            &mut self.draft.login,
+            tr("login"),
+            tr("loginHint"),
+            true,
+        );
+        let updates = &mut self.draft.updates;
+        switch(
+            ui,
+            &mut updates.automatic,
+            tr("update"),
+            tr(if signed { "updateHint" } else { "unavailable" }),
+            signed,
+        );
+        switch(ui, &mut updates.beta, tr("beta"), tr("betaHint"), true);
+        ui.horizontal(|ui| {
+            let description = ui.label(tr("frequency"));
+            let width = ui.available_width().min(185.0);
+            ui.add_space((ui.available_width() - width).max(0.0));
+            ui.add_enabled_ui(signed && updates.automatic, |ui| {
+                let names = [tr("six"), tr("daily"), tr("weekly")];
+                let idx = HOURS.iter().position(|v| *v == updates.hours).unwrap_or(1);
+                ComboBox::from_id_salt("frequency")
+                    .width(width)
+                    .selected_text(names[idx])
+                    .show_ui(ui, |ui| {
+                        for (value, name) in HOURS.into_iter().zip(names) {
+                            ui.selectable_value(&mut updates.hours, value, name);
+                        }
+                    })
+                    .response
+                    .labelled_by(description.id);
+            });
+        });
+        ui.add_space(15.0);
+        if self.failed {
+            ui.colored_label(ui.visuals().error_fg_color, tr("failed"));
         }
-        size_lists(hwnd);
-    }
-}
-
-// Supersample only the small shapes. Text is always rendered at the monitor's
-// native DPI, and no drawing surface is retained in the tray process.
-unsafe fn smooth(dc: HDC, r: RECT, draw: impl Fn(HDC, i32, i32, i32)) {
-    unsafe {
-        let (w,h) = (r.right-r.left, r.bottom-r.top);
-        if w <= 0 || h <= 0 {return;}
-        let tmp = CreateCompatibleDC(dc);
-        let bitmap = CreateCompatibleBitmap(dc,w*4,h*4);
-        if !tmp.is_null() && !bitmap.is_null() {
-            let prev = SelectObject(tmp,bitmap);
-            let saved = SaveDC(dc);
-            StretchBlt(tmp,0,0,w*4,h*4,dc,r.left,r.top,w,h,SRCCOPY);
-            draw(tmp,w*4,h*4,4);
-            SetStretchBltMode(dc,HALFTONE);
-            SetBrushOrgEx(dc,0,0,null_mut());
-            StretchBlt(dc,r.left,r.top,w,h,tmp,0,0,w*4,h*4,SRCCOPY);
-            RestoreDC(dc,saved);
-            SelectObject(tmp,prev);
-        }
-        if !bitmap.is_null() {DeleteObject(bitmap);}
-        if !tmp.is_null() {DeleteDC(tmp);}
-    }
-}
-
-unsafe fn rounded(dc: HDC, r: RECT, color: u32, edge: u32, radius: i32) {
-    unsafe {
-        smooth(dc,r,|buf,w,h,k| {
-            let mut bounds = RECT {left:0,top:0,right:w,bottom:h};
-            shape(buf,bounds,edge,radius*k);
-            if color != edge {
-                InflateRect(&mut bounds,-k,-k);
-                shape(buf,bounds,color,(radius-2)*k);
+        ui.horizontal(|ui| {
+            let compact = ui.available_width() < 420.0;
+            let size = vec2(if compact { 98.0 } else { 120.0 }, 37.0);
+            if ui
+                .add_sized(
+                    vec2(if compact { 76.0 } else { 100.0 }, 37.0),
+                    Button::new(RichText::new("GitHub").color(accent)).corner_radius(6),
+                )
+                .clicked()
+            {
+                let url = if self.draft.updates.beta {
+                    "https://github.com/OlziYT/olzi-media-helper/releases"
+                } else {
+                    "https://github.com/OlziYT/olzi-media-helper/releases/latest"
+                };
+                let _ = crate::open_browser(url);
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ink = if ui.visuals().dark_mode {
+                    Color32::from_rgb(27, 30, 44)
+                } else {
+                    Color32::WHITE
+                };
+                if ui
+                    .add_sized(
+                        size,
+                        Button::new(RichText::new(tr("save")).color(ink))
+                            .fill(accent)
+                            .corner_radius(6),
+                    )
+                    .clicked()
+                {
+                    self.failed = self.draft.save(self.preview).is_err();
+                    if !self.failed {
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    }
+                }
+                if ui
+                    .add_sized(size, Button::new(tr("cancel")).corner_radius(6))
+                    .clicked()
+                {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                }
+            });
         });
     }
 }
-unsafe fn shape(dc: HDC, r: RECT, fill: u32, radius: i32) {
-    unsafe {
-        SelectObject(dc, GetStockObject(DC_BRUSH));
-        SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCBrushColor(dc, fill);
-        SetDCPenColor(dc, fill);
-        RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+impl eframe::App for WindowState {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        if ui.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx()) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        }
+        let bg = colors(ui.visuals().dark_mode)[0];
+        CentralPanel::default()
+            .frame(Frame::new().fill(bg).inner_margin(22))
+            .show(ui, |ui| {
+                ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| self.body(ui));
+            });
     }
 }
 
-unsafe fn fill(dc: HDC, r: RECT, color: u32) {
-    unsafe {
-        SetDCBrushColor(dc, color);
-        FillRect(dc, &r, GetStockObject(DC_BRUSH));
-    }
-}
-
-// Small circular country marks in the language picker. Draw directly at the
-// target resolution instead of relying on emoji support in the system font.
-unsafe fn flag(dc: HDC, index: usize, x: i32, y: i32, size: i32) {
-    unsafe {
-        let saved = SaveDC(dc);
-        let circle = CreateEllipticRgn(x, y, x + size + 1, y + size + 1);
-        ExtSelectClipRgn(dc, circle as _, RGN_AND);
-        DeleteObject(circle as _);
-        let rect = |a,b,c,d| RECT {
-            left:x + size*a/24, top:y + size*b/24, right:x + size*c/24, bottom:y + size*d/24
-        };
-        let stripe = |a,b,c,d,color| fill(dc,rect(a,b,c,d),color);
-        let (red, white, blue, gold) = (0x3531dc,0xffffff,0x972719,0x00d6ff);
-        stripe(0,0,24,24,white);
-        match index {
-            2 | 5 => {
-                stripe(0,0,8,24,if index == 2 {blue} else {0x508b00});
-                stripe(16,0,24,24,red);
-            }
-            3 => {
-                stripe(0,0,24,24,red);
-                stripe(0,6,24,18,gold);
-                stripe(6,10,10,15,red);
-            }
-            4 => {
-                stripe(0,0,24,24,red);
-                stripe(0,0,10,24,0x007600);
-                shape(dc,rect(6,8,14,16),gold,size);
-                stripe(8,10,12,14,white);
-            }
-            6 => {
-                stripe(0,0,24,8,0);
-                stripe(0,8,24,16,red);
-                stripe(0,16,24,24,gold);
-            }
-            7 => stripe(0,0,24,12,red),
-            _ => {
-                for i in 0..7 { stripe(0,i*4,24,i*4+2,red); }
-                stripe(0,0,12,13,blue);
-                for i in [3,6,9] {
-                    for j in [4,7,10] { stripe(i,j,i+1,j+1,white); }
-                }
-            }
-        }
-        RestoreDC(dc,saved);
-    }
-}
-
-unsafe fn choice(hwnd: HWND, dc: HDC, mut r: RECT, index: usize, language: bool, color: u32) {
-    unsafe {
-        if index >= if language {LANGS.len()} else {HOURS.len()} { return; }
-        let mut buf = [0u16; 256];
-        let count = SendMessageW(hwnd, CB_GETLBTEXTLEN, index, 0);
-        if count <= 0 || count as usize >= buf.len() { return; }
-        SendMessageW(hwnd, CB_GETLBTEXT, index, buf.as_mut_ptr() as isize);
-        r.left += px(hwnd,10);
-        if language {
-            let size = px(hwnd,16);
-            let top = (r.bottom+r.top-size)/2;
-            let bounds = RECT {left:r.left,top,right:r.left+size,bottom:top+size};
-            smooth(dc,bounds,|buf,w,_,_| flag(buf, if index == 0 { system_language() } else {index},0,0,w));
-            r.left += size + px(hwnd,8);
-        }
-        SetBkMode(dc, TRANSPARENT as _);
-        SetTextColor(dc, color);
-        DrawTextW(dc,buf.as_ptr(),count as _,&mut r,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
-    }
-}
-
-pub(super) unsafe fn item(d: Dialog, info: &DRAWITEMSTRUCT) {
-    unsafe {
-        let p = palette(d.dark);
-        let selected = info.itemState & ODS_SELECTED != 0;
-        let (bg,fg) = if high_contrast() {
-            if selected {(GetSysColor(COLOR_HIGHLIGHT),GetSysColor(COLOR_HIGHLIGHTTEXT))}
-            else {(GetSysColor(COLOR_WINDOW),GetSysColor(COLOR_WINDOWTEXT))}
-        } else if selected {(p.accent,p.ink)} else {(p.field,p.text)};
-        let dc = info.hDC;
-        let saved = SaveDC(dc);
-        fill(dc, info.rcItem, bg);
-        choice(info.hwndItem, dc, info.rcItem, info.itemID as _, info.CtlID == LANGUAGE as u32, fg);
-        RestoreDC(dc,saved);
-    }
-}
-
-unsafe extern "system" fn control(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize) -> isize {
-    unsafe {
-        let id = id as i32;
-        if matches!(msg, WM_PRINTCLIENT | WM_PAINT) && !high_contrast() && let Some(d) = STATE.get() {
-            if msg == WM_PRINTCLIENT {
-                paint(hwnd,wp as HDC,id,palette(d.dark));
-                return 0;
-            }
-            let mut ps = PAINTSTRUCT::default();
-            let dc = BeginPaint(hwnd,&mut ps);
-            paint(hwnd,dc,id,palette(d.dark));
-            EndPaint(hwnd,&ps);
-            return 0;
-        }
-        let result = DefSubclassProc(hwnd,msg,wp,lp);
-        if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS | BM_SETCHECK | BM_SETSTATE | WM_ENABLE | CB_SETCURSEL | WM_SETTEXT | WM_LBUTTONUP | WM_KEYUP) {
-            InvalidateRect(hwnd,null(),0);
-        }
-        result
-    }
-}
-
-unsafe fn paint(hwnd: HWND, dc: HDC, id: i32, p: Palette) {
-    unsafe {
-        let saved = SaveDC(dc);
-        let mut r = RECT::default();
-        GetClientRect(hwnd,&mut r);
-        let (w,h) = (r.right,r.bottom);
-        let dip = |n| px(hwnd,n);
-        let focused = GetFocus() == hwnd;
-        let enabled = IsWindowEnabled(hwnd) != 0;
-        let mut color = if enabled {p.text} else {p.muted};
-        let edge = if focused {p.accent} else {p.line};
-        fill(dc,r,p.bg);
-        SelectObject(dc,SendMessageW(hwnd, WM_GETFONT,0,0) as _);
-        SetBkMode(dc,TRANSPARENT as _);
-        let mut text = [0u16;256];
-        let len = GetWindowTextW(hwnd,text.as_mut_ptr(),text.len() as i32);
-        let mut font = null_mut();
-        let mut align = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
-        match id {
-            LANGUAGE | FREQUENCY => {
-                rounded(dc,r,if enabled {p.field} else {p.bg},edge,dip(10));
-                let index = SendMessageW(hwnd,CB_GETCURSEL,0,0);
-                r.right -= dip(26);
-                choice(hwnd,dc,r,index as _,id == LANGUAGE,color);
-                let x = w-dip(15);
-                let top = (h-dip(7))/2;
-                smooth(dc,RECT {left:x-dip(5),top,right:x+dip(5),bottom:top+dip(7)},|buf,w,_,k| {
-                    let pen = CreatePen(PS_SOLID, k*2, color);
-                    let old = SelectObject(buf,pen);
-                    MoveToEx(buf,k,k,null_mut());
-                    LineTo(buf,w/2,w/2);
-                    LineTo(buf,w-k,k);
-                    SelectObject(buf,old);
-                    DeleteObject(pen);
-                });
-            }
-            STARTUP | AUTO | BETA => {
-                let on = SendMessageW(hwnd,BM_GETCHECK,0,0) == BST_CHECKED as isize;
-                let th = dip(18).min(h-2);
-                let top = (h-th)/2;
-                let left = w-dip(34);
-                let track = if on {p.accent} else {p.field};
-                rounded(dc,RECT {left,top,right:w-1,bottom:top+th}, track, if on {p.accent} else {edge},th);
-                let pad = dip(3);
-                let x = if on {w-1-th} else {left};
-                let dot = if on {p.ink} else {p.muted};
-                rounded(dc,RECT {left:x+pad,top:top+pad,right:x+th-pad,bottom:top+th-pad},dot,dot,th);
-                if focused { DrawFocusRect(dc, &r); }
-                r.right = left-dip(6);
-            }
-            100 => {
-                let icon = LoadIconW(GetModuleHandleW(null()),1usize as _);
-                DrawIconEx(dc,0,0,icon,w,h,0,null_mut(),DI_NORMAL);
-            }
-            101 => {
-                font = CreateFontW(-dip(17),0,0,0,600,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
-                if !font.is_null() { SelectObject(dc,font); }
-            }
-            _ => {
-                align |= DT_CENTER;
-                let down = SendMessageW(hwnd,BM_GETSTATE,0,0) & BST_PUSHED as isize != 0;
-                let bg = if down {p.line} else if id == IDOK {p.accent} else {p.field};
-                if id == IDOK && !down {color=p.ink;}
-                if id == RELEASES {color=p.accent;}
-                rounded(dc,r,bg,if id == IDOK {p.accent} else {edge},dip(12));
-                if focused {
-                    let mut focus = r;
-                    InflateRect(&mut focus,-dip(3),-dip(3));
-                    DrawFocusRect(dc,&focus);
-                }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn renders_all_languages_and_themes_without_opening_a_window() {
+        let ctx = Context::default();
+        for theme in [Theme::Light, Theme::Dark] {
+            ctx.set_theme(theme);
+            for language in 0..LANGS.len() {
+                let draft = Preferences {
+                    language,
+                    login: false,
+                    updates: super::super::Updates {
+                        automatic: false,
+                        beta: true,
+                        hours: 24,
+                    },
+                };
+                let mut state = WindowState {
+                    preview: true,
+                    draft,
+                    failed: false,
+                    logo: texture(&ctx, "logo", logo()),
+                    flags: (0..LANGS.len())
+                        .map(|i| texture(&ctx, LANGS[i], flag(i)))
+                        .collect(),
+                };
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(520., 446.));
+                let output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        CentralPanel::default()
+                            .frame(Frame::new().inner_margin(22))
+                            .show(ui, |ui| {
+                                state.body(ui);
+                                assert!(
+                                    ui.min_rect().right() <= screen.right(),
+                                    "overflow: {}",
+                                    LANGS[language]
+                                );
+                                assert!(
+                                    ui.min_rect().bottom() <= screen.bottom(),
+                                    "height: {}",
+                                    LANGS[language]
+                                );
+                            });
+                    },
+                );
+                assert!(!output.shapes.is_empty());
+                assert_eq!(state.draft, draft);
             }
         }
-        if !matches!(id, 100 | LANGUAGE | FREQUENCY) {
-            SetTextColor(dc,color);
-            DrawTextW(dc,text.as_ptr(),len,&mut r,align);
-        }
-        RestoreDC(dc,saved);
-        if !font.is_null() { DeleteObject(font); }
     }
 }
