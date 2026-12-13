@@ -21,7 +21,7 @@ pub fn key(preview: bool) -> Option<VerifyingKey> {
     let source = if preview {
         option_env!("OLZI_PREVIEW_KEY")
     } else {
-        option_env!("OLZI_RELEASE_KEY")
+        Some(include_str!("../packaging/release-ed25519.pub").trim())
     }?;
     VerifyingKey::from_bytes(&hex::decode(source).ok()?.try_into().ok()?).ok()
 }

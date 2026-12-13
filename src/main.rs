@@ -4,6 +4,8 @@
 mod desktop;
 #[cfg(windows)]
 mod engine_setup;
+#[cfg(unix)]
+mod unix_setup;
 #[cfg(target_os = "linux")]
 mod linux_tray;
 #[cfg(target_os = "macos")]
@@ -170,20 +172,20 @@ async fn pair(
 
 async fn info(State(app): State<Shared>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"), "protocol": 2, "desktop": app.local_desktop,
+        "version": env!("CARGO_PKG_VERSION"), "protocol": 2, "desktop": app.resident,
         "platforms": source::PLATFORMS,
         "audioFormats": media::AUDIO_FORMATS,
         "videoFormats": ["mp4", "mkv"]
     }))
 }
 
-// Only the explicitly launched preview can reconnect the exact local dev origin.
-// CLI and public website sessions still require the fragment and HMAC handshake.
+// Only desktop sessions accept the exact origin selected at startup.
+// CLI sessions require the fragment and HMAC handshake.
 async fn reconnect(
     State(app): State<Shared>,
     Json(data): Json<PairRequest>,
 ) -> ApiResult<serde_json::Value> {
-    if !app.local_desktop
+    if !app.resident
         || data.challenge.len() != 64
         || !data.challenge.bytes().all(|c| c.is_ascii_hexdigit())
     {
@@ -427,7 +429,12 @@ fn default_download_dir() -> Option<PathBuf> {
 
 // Downloads and encoding happen in separate processes, not on runtime workers.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let first = std::env::args_os().nth(1).unwrap_or_default();
+    let first = std::env::args_os().nth(1).unwrap_or_else(|| "--desktop".into());
+    #[cfg(unix)]
+    if first == "--prepare-engines" {
+        println!("{}", unix_setup::prepare()?.display());
+        return Ok(());
+    }
     #[cfg(windows)]
     if first == "--prepare-engines" {
         return engine_setup::prepare();
@@ -473,15 +480,13 @@ async fn serve(
     #[cfg(target_os = "macos")] proxy: Option<mac_tray::Proxy>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let first = args.next().ok_or(
-        "Usage: olzi-media-helper [--https-preview] <engines-directory> [output-directory]",
-    )?;
-    let from_page = first == "--from-preview-page";
+    let first = args.next().unwrap_or_else(|| "--desktop".into());
+    let from_page = first == "--from-preview-page" || first == "--from-page";
     let background = first == "--background-preview" || first == "--background";
     let preview = first == "--desktop-preview"
-        || from_page
+        || first == "--from-preview-page"
         || (background && first == "--background-preview");
-    let desktop = first == "--desktop" || preview || background;
+    let desktop = first == "--desktop" || from_page || preview || background;
     let (page_origin, engines) = if desktop {
         let exe = std::env::current_exe()?;
         (
@@ -525,20 +530,22 @@ async fn serve(
     };
     let mut secret = [0; 32];
     getrandom::fill(&mut secret).map_err(|_| "Failed to get secure randomness")?;
+    #[cfg(unix)]
+    let engines = if desktop && !preview {
+        unix_setup::prepare()?
+    } else {
+        engines
+    };
     let engines = media::Engines::new(engines, output)?;
     let cors = CorsLayer::new()
         .allow_origin(origin.clone())
         .allow_methods([Method::GET, Method::POST])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
     let link = format!("{page_origin}{TOOL_PATH}#pair={}", hex::encode(secret));
-    if background {
+    if background || from_page {
         // Login and automatic updates never open a browser window.
-    } else if preview {
-        if !from_page {
-            open_browser(&format!("{page_origin}{TOOL_PATH}"))?;
-        }
     } else if desktop {
-        open_browser(&link)?;
+        open_browser(&format!("{page_origin}{TOOL_PATH}"))?;
     } else {
         println!("Open this temporary link in your browser:");
         println!("{link}");
@@ -553,7 +560,7 @@ async fn serve(
         engines,
         work: Mutex::new(Work::default()),
     });
-    let url = if preview {
+    let url = if desktop {
         format!("{page_origin}{TOOL_PATH}")
     } else {
         link

@@ -4,11 +4,23 @@
 
 ## Windows x64
 
-Quit the companion if it is running from the notification area. Run the **win32-x64.exe** installer and choose whether to start at sign-in. Setup downloads yt-dlp, Deno, FFmpeg and FFprobe from their upstream releases and verifies the files against [runtime-lock.json](runtime-lock.json).
+Quit any running preview in the notification area before installing. Run the **win32-x64.exe** installer and choose whether to start at sign-in. Setup downloads yt-dlp, Deno, FFmpeg and FFprobe from their upstream releases and verifies the files against [runtime-lock.json](runtime-lock.json).
 
 Open **olzi Media Helper** from Start. Right-click the tray icon for Settings or Quit. To remove it, use Windows Settings → Apps → Installed apps.
 
-## Linux x64 and macOS on Apple silicon
+## Debian and Ubuntu x64
+
+Install the .deb package with a graphical package manager or apt on a system with glibc 2.39 or newer. Open **olzi Media Helper** from the applications menu.
+
+## macOS on Apple silicon
+
+Open the .dmg and drag **olzi Media Helper** to Applications. This build is ad hoc signed, without Apple notarization. macOS may block it.
+
+## First launch
+
+Linux and macOS fetch and verify the pinned media tools on first launch. Open the toolbox after setup. Windows can install signed updates automatically. For Linux and macOS, download the new package to update.
+
+## Portable archives
 
 Extract the archive into a permanent folder. With Node.js 24 installed, run `node prepare-engines.mjs --desktop` there once. Open **Start.sh** on Linux or **Start.command** on macOS. Use the matching **Settings** launcher to change preferences.
 

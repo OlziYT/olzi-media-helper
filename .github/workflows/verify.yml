@@ -4,11 +4,6 @@ on:
     tags: ['v[0-9]*.[0-9]*.[0-9]*']
   pull_request:
   workflow_dispatch:
-    inputs:
-      stage_deb:
-        description: Upload a stable Debian artifact after redistribution review
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -115,6 +110,29 @@ jobs:
             test -x "$script"
             sh -n "$script"
           done
+      - name: Test the packaged Linux and macOS binaries
+        if: runner.os != 'Windows' && steps.track.outputs.beta == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dpkg-deb --extract olzi-media-helper-*.deb "$RUNNER_TEMP/full"
+            bin="$RUNNER_TEMP/full/usr/bin/olzi-media-helper"
+          else
+            mount="$RUNNER_TEMP/desktop"
+            hdiutil attach -nobrowse -readonly -mountpoint "$mount" olzi-media-helper-*.dmg
+            trap 'hdiutil detach "$mount"' EXIT
+            bin="$mount/olzi Media Helper.app/Contents/MacOS/olzi-media-helper"
+          fi
+          test -x "$bin"
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            engines=$("$bin" --prepare-engines)
+            "$engines/yt-dlp" --ignore-config --no-plugin-dirs --version
+            "$engines/deno" --version
+            "$engines/ffmpeg" -version
+            "$engines/ffprobe" -version
+            node smoke-test.mjs "$engines" "$bin"
+          fi
       - name: Build Windows x64 online installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -143,6 +161,21 @@ jobs:
           if ((Get-FileHash "$app\olzi-media-helper.exe").Hash -ne (Get-FileHash target/release/olzi-media-helper.exe).Hash) { throw 'Binary mismatch' }
           node smoke-test.mjs "$app\engines" "$app\olzi-media-helper.exe"
           if ($LASTEXITCODE) { throw 'Smoke test failed' }
+          if (!$installer.Name.Contains('-beta.')) {
+            if ((& "$app\olzi-media-helper.exe" --update-capability | Out-String).Trim() -ne 'signed') { throw 'Missing update verifier' }
+            $helper = Start-Process -FilePath "$app\olzi-media-helper.exe" -ArgumentList '--from-page' -PassThru
+            $origin = @{Origin='https://tools.olzi.dev'}
+            $api = 'http://127.0.0.1:38741/v1'
+            Start-Sleep -Seconds 2
+            $info = Invoke-RestMethod "$api/info" -Headers $origin -MaximumRetryCount 4 -RetryIntervalSec 1
+            if (!$info.desktop) { throw 'Desktop connection unavailable' }
+            $body = @{challenge=([Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N'))} | ConvertTo-Json
+            $auth = Invoke-RestMethod "$api/connect" -Method Post -ContentType application/json -Headers $origin -Body $body
+            $origin.Authorization = "Bearer $($auth.token)"
+            if ((Invoke-RestMethod "$api/status" -Headers $origin).state -ne 'idle') { throw 'Handshake failed' }
+            Invoke-RestMethod "$api/quit" -Method Post -Headers $origin
+            if (!$helper.WaitForExit(10000)) { throw 'Did not exit' }
+          }
           $remove = Start-Process -FilePath "$app\uninstall.exe" -ArgumentList '/S' -Wait -PassThru
           if ($remove.ExitCode -or (Test-Path "$app\olzi-media-helper.exe")) { throw 'Uninstall failed' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -151,33 +184,11 @@ jobs:
           name: desktop-${{ matrix.os }}
           path: |
             olzi-media-helper-*.tar.gz
+            olzi-media-helper-*.deb
+            olzi-media-helper-*.dmg
             olzi-media-helper-*-win32-x64.exe
           if-no-files-found: error
           retention-days: 1
-      - name: Verify native engines on a manual run
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          engines=$(node prepare-engines.mjs)
-          "$engines/yt-dlp" --ignore-config --no-plugin-dirs --version
-          "$engines/deno" --version
-          "$engines/ffmpeg" -version
-          "$engines/ffprobe" -version
-          if [[ "$RUNNER_OS" == Linux && "${{ steps.track.outputs.beta }}" == false ]]; then
-            node package-preview.mjs "$engines" dist --deb
-            dpkg-deb --info dist/*.deb
-            dpkg-deb --extract dist/*.deb "$RUNNER_TEMP/full"
-            node smoke-test.mjs "$RUNNER_TEMP/full/usr/lib/olzi-media-helper/engines" "$RUNNER_TEMP/full/usr/bin/olzi-media-helper"
-            (cd dist && sha256sum *.deb > SHA256SUMS)
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.stage_deb && runner.os == 'Linux' && steps.track.outputs.beta == 'false' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-        with:
-          name: debian-amd64-review
-          path: dist/
-          if-no-files-found: error
-          retention-days: 7
 
   publish:
     name: Attest desktop packages and create release
@@ -205,8 +216,12 @@ jobs:
           cp "packages/desktop-windows-latest/$name-win32-x64.exe" \
              "packages/desktop-ubuntu-24.04/$name-linux-x64.tar.gz" \
              "packages/desktop-macos-latest/$name-darwin-arm64.tar.gz" release/
+          if [[ "$version" != *-beta.* ]]; then
+            cp "packages/desktop-ubuntu-24.04/$name-linux-x64.deb" \
+               "packages/desktop-macos-latest/$name-darwin-arm64.dmg" release/
+          fi
           cd release
-          sha256sum *.exe *.tar.gz > SHA256SUMS
+          sha256sum olzi-media-helper-* > SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -221,14 +236,16 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           cat > notes.md <<EOF
           **Windows x64** · Run the .exe installer. It downloads and verifies yt-dlp, Deno and FFmpeg.
-          **Linux x64 and macOS Apple silicon** · Extract the portable archive and follow the setup guide.
+          **Linux x64 and macOS Apple silicon** · Follow the setup guide for your platform.
 
           [Setup and verification](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/SETUP.md) · [License](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/LICENSE) · [Build](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
           EOF
           mode=--draft
+          latest=true
           if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then
             mode=--prerelease
+            latest=false
             printf '\nDevelopment build for the local toolbox at http://127.0.0.1:3000.\n' >> notes.md
           fi
           gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag "$mode" --latest=false --title "olzi Media Helper ${GITHUB_REF_NAME#v}" --notes-file notes.md
+            --verify-tag "$mode" --latest="$latest" --title "olzi Media Helper ${GITHUB_REF_NAME#v}" --notes-file notes.md

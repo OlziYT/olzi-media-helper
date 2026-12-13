@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { buildDeb } from './packaging/debian.mjs'
 import { setupStrings } from './packaging/setup-strings.mjs'
 
 const platform = `${process.platform}-${process.arch}`
@@ -97,7 +98,7 @@ if (windows) {
   const capability = execFileSync(resolve(name, 'olzi-media-helper.exe'), [
     '--update-capability', ...(preview ? ['--preview'] : []),
   ], { encoding: 'utf8', windowsHide: true }).trim()
-  if (!['signed', 'disabled'].includes(capability)) throw new Error('Unknown update capability')
+  if (capability !== (preview ? 'disabled' : 'signed')) throw new Error('Unexpected update capability')
   execFileSync('makensis', [
     '/V2', '/DONLINE_SETUP',
     ...(preview ? ['/DLOCAL_PREVIEW'] : []),
@@ -110,4 +111,43 @@ if (windows) {
 }
 else {
   execFileSync('tar', ['-czf', name + '.tar.gz', name])
+  if (!preview) {
+    const stage = resolve('desktop-package')
+    await mkdir(stage)
+    async function install(directory, resources = directory) {
+      await mkdir(directory, { recursive: true })
+      await mkdir(resources, { recursive: true })
+      await copyFile(join('target', 'release', root.name), join(directory, root.name))
+      for (const file of ['LICENSE', 'NOTICE.md', 'THIRD-PARTY.md', 'licenses', 'runtime-lock.json']) {
+        await cp(join(name, file), join(resources, file), { recursive: true })
+      }
+    }
+    if (platform === 'linux-x64') {
+      await buildDeb({ stage, artifact: resolve(name + '.deb'), version: root.version, preview: false, payload: install })
+    }
+    else {
+      const app = join(stage, 'olzi Media Helper.app')
+      const contents = join(app, 'Contents')
+      await install(join(contents, 'MacOS'), join(contents, 'Resources'))
+      await writeFile(join(contents, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>olzi-media-helper</string>
+  <key>CFBundleIdentifier</key><string>dev.olzi.MediaHelper</string>
+  <key>CFBundleName</key><string>olzi Media Helper</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${root.version}</string>
+  <key>CFBundleVersion</key><string>${root.version}</string>
+  <key>LSUIElement</key><true/>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>dev.olzi.MediaHelper</string>
+    <key>CFBundleURLSchemes</key><array><string>olzi-media</string></array>
+  </dict></array>
+</dict></plist>`)
+      execFileSync('codesign', ['--force', '--sign', '-', app], { stdio: 'inherit' })
+      execFileSync('codesign', ['--verify', '--strict', app])
+      await symlink('/Applications', join(stage, 'Applications'))
+      execFileSync('hdiutil', ['create', '-volname', 'olzi Media Helper', '-srcfolder', stage, '-format', 'UDZO', resolve(name + '.dmg')])
+    }
+  }
 }

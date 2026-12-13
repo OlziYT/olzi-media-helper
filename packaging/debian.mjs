@@ -22,7 +22,7 @@ export async function buildDeb({ stage, artifact, version, payload, preview }) {
     'Section: video',
     'Priority: optional',
     'Architecture: amd64',
-    'Depends: libc6 (>= 2.39), libgcc-s1, libgl1, libx11-6, libxkbcommon0, xdg-utils',
+    'Depends: libc6 (>= 2.39), libgcc-s1, libgl1, libx11-6, libxkbcommon0, xdg-utils, ca-certificates, curl, unzip',
     'Maintainer: OlziYT <90570808+OlziYT@users.noreply.github.com>',
     'Description: Desktop companion for the olzi media downloads tool',
     '',
