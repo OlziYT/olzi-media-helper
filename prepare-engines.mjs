@@ -9,13 +9,14 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const lock = JSON.parse(await readFile(join(root, 'runtime-lock.json'), 'utf8'))
-const target = process.argv[2] || `${process.platform}-${process.arch}`
+const desktop = process.argv[2] === '--desktop'
+const target = (!desktop && process.argv[2]) || `${process.platform}-${process.arch}`
 const assets = Object.hasOwn(lock.targets, target) ? lock.targets[target] : undefined
 if (!assets) throw new Error(`Unsupported engine bundle: ${target}`)
 
 const identity = createHash('sha256').update(JSON.stringify(assets)).digest('hex').slice(0, 16)
-const bundleRoot = resolve(process.env.OLZI_MEDIA_ENGINES_DIR || join(root, 'engines'))
-const bundle = join(bundleRoot, `${target}-${identity}`)
+const bundleRoot = desktop ? join(root, 'target', 'release') : resolve(process.env.OLZI_MEDIA_ENGINES_DIR || join(root, 'engines'))
+const bundle = join(bundleRoot, desktop ? 'engines' : `${target}-${identity}`)
 const stampName = 'SHA256.json'
 const names = assets.flatMap(asset => Object.keys(asset.files))
 

@@ -2,9 +2,12 @@
 
 #[cfg(windows)]
 mod desktop;
-#[cfg(windows)]
-mod settings;
+#[cfg(target_os = "linux")]
+mod linux_tray;
+#[cfg(target_os = "macos")]
+mod mac_tray;
 mod media;
+mod settings;
 mod source;
 mod transfer;
 #[cfg(windows)]
@@ -50,7 +53,6 @@ struct Work {
     streams: Arc<()>,
     last_activity: Option<std::time::Instant>,
     stopping: bool,
-    #[cfg(windows)]
     settings_open: bool,
     analysis: Option<media::Analysis>,
     status: JobStatus,
@@ -61,7 +63,6 @@ struct Work {
 
 impl Work {
     fn can_exit(&self) -> bool {
-        #[cfg(windows)]
         if self.settings_open {
             return false;
         }
@@ -132,9 +133,12 @@ async fn pair(
     // A window opened from the tray has the launch secret but a fresh nonce.
     // Keep the original session valid for work already running in another tab.
     let verified = if let Some(proof) = &data.proof {
-        let valid = proof.len() == 64 && hex::decode(proof).is_ok_and(|bytes| {
-            mac(&app.secret, "client", &data.challenge).verify_slice(&bytes).is_ok()
-        });
+        let valid = proof.len() == 64
+            && hex::decode(proof).is_ok_and(|bytes| {
+                mac(&app.secret, "client", &data.challenge)
+                    .verify_slice(&bytes)
+                    .is_ok()
+            });
         if !valid {
             return Err(ApiError(StatusCode::FORBIDDEN, "pairing"));
         }
@@ -408,19 +412,47 @@ fn open_browser(url: &str) -> std::io::Result<()> {
 }
 
 // Downloads and encoding happen in separate processes, not on runtime workers.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let first = std::env::args_os().nth(1).unwrap_or_default();
+    if first == "--settings" || first == "--settings-preview" {
+        settings::show(
+            first == "--settings-preview",
+            std::env::args_os()
+                .nth(2)
+                .is_some_and(|a| a == "--from-tray"),
+        )?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if matches!(
+            first.to_str(),
+            Some(
+                "--desktop"
+                    | "--desktop-preview"
+                    | "--from-preview-page"
+                    | "--background"
+                    | "--background-preview"
+            )
+        ) {
+            return mac_tray::run();
+        }
+        serve(None)
+    }
+    #[cfg(not(target_os = "macos"))]
+    serve()
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve(
+    #[cfg(target_os = "macos")] proxy: Option<mac_tray::Proxy>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next().ok_or(
         "Usage: olzi-media-helper [--https-preview] <engines-directory> [output-directory]",
     )?;
-    #[cfg(windows)]
-    if first == "--settings" || first == "--settings-preview" {
-        settings::show(first == "--settings-preview")?;
-        return Ok(());
-    }
     let from_page = first == "--from-preview-page";
-    let background = cfg!(windows) && (first == "--background-preview" || first == "--background");
+    let background = first == "--background-preview" || first == "--background";
     let preview = first == "--desktop-preview"
         || from_page
         || (background && first == "--background-preview");
@@ -475,7 +507,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
     let link = format!("{page_origin}{TOOL_PATH}#pair={}", hex::encode(secret));
     if background {
-        // Windows login and automatic updates never open a browser window.
+        // Login and automatic updates never open a browser window.
     } else if preview {
         if !from_page {
             open_browser(&format!("{page_origin}{TOOL_PATH}"))?;
@@ -489,20 +521,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Arc::new(App {
         origin,
         local_desktop: preview,
-        resident: cfg!(windows) && desktop,
+        resident: desktop,
         stop: tokio::sync::Notify::new(),
         secret,
         pairing: Mutex::new(None),
         engines,
         work: Mutex::new(Work::default()),
     });
+    let url = if preview {
+        format!("{page_origin}{TOOL_PATH}")
+    } else {
+        link
+    };
+    #[cfg(target_os = "linux")]
+    let indicator = if desktop {
+        linux_tray::start(app.clone(), url).await
+    } else {
+        None
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(proxy) = proxy {
+        proxy
+            .send_event(mac_tray::Event::Ready(app.clone(), url))
+            .map_err(|_| "Menu unavailable")?;
+    }
     #[cfg(windows)]
     let tray = if desktop {
-        let url = if preview {
-            format!("{page_origin}{TOOL_PATH}")
-        } else {
-            link
-        };
         let tray = desktop::start(app.clone(), url)?;
         tokio::spawn(update::monitor(app.clone()));
         Some(tray)
@@ -532,6 +576,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     server.await?;
+    #[cfg(target_os = "linux")]
+    if let Some(indicator) = indicator {
+        indicator.shutdown().await;
+    }
     #[cfg(windows)]
     if let Some(tray) = tray {
         tray.close();

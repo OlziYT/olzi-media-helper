@@ -6,7 +6,9 @@ olzi Media Helper is the desktop companion for **olzi Super Duper Tool Box**. It
 
 **Development version · 0.3.1-beta.3**
 
-The Windows source now includes a native settings dialog, a notification area menu and seven languages. The dialog opens on demand. It follows the Windows display language by default and supports per-monitor DPI scaling. Startup is optional. This prerelease disables automatic installation of updates. The Windows build is for verification only.
+Windows, macOS and Linux share one Rust settings window. Open it from the notification area on Windows, the menu bar on macOS, or a supported StatusNotifier host on Linux. You can also run the companion with `--settings-preview` without any media engines. The settings process exits when the window closes. Its renderer uses OpenGL and follows the desktop theme and display scale where available.
+
+The language defaults to the first supported system language. Sign-in startup is optional and disabled by default on fresh installations. The beta channel controls the GitHub releases link. Automatic installation and scheduled checks are unavailable in these test builds. The signed installer updater targets Windows only.
 
 **First planned stable release · 1.0.0**
 
@@ -27,14 +29,15 @@ When the toolbox requests a preview, the companion retrieves the cover image fro
 | Local connection, access checks and shutdown | [main.rs](src/main.rs) |
 | Supported links and media processing | [source.rs](src/source.rs), [media.rs](src/media.rs) |
 | Temporary files and browser downloads | [transfer.rs](src/transfer.rs) |
-| Windows startup and preferences | [windows.nsi](packaging/windows.nsi), [desktop.rs](src/desktop.rs), [settings.rs](src/settings.rs), [settings_ui.rs](src/settings_ui.rs), [DPI manifest](packaging/settings.manifest), [settings.rc](packaging/settings.rc) |
+| Windows integration | [windows.nsi](packaging/windows.nsi), [desktop.rs](src/desktop.rs), [settings.rs](src/settings.rs), [settings_ui.rs](src/settings_ui.rs), [DPI manifest](packaging/settings.manifest), [settings.rc](packaging/settings.rc) |
+| Shared preferences and desktop integration | [Window](src/settings_ui.rs), [preferences](src/settings.rs), [Windows storage](src/settings_windows.rs), [Linux and macOS storage](src/settings_unix.rs), [Linux indicator](src/linux_tray.rs), [macOS menu](src/mac_tray.rs) |
 | Update signatures and verification | [update.rs](src/update.rs), [windows-update.mjs](windows-update.mjs) |
 | Media engine sources, versions and checksums | [runtime-lock.json](runtime-lock.json), [prepare-engines.mjs](prepare-engines.mjs) |
 | Build and provenance checks | [verify.yml](.github/workflows/verify.yml) |
 
 ## What GitHub verifies
 
-GitHub Actions runs tests and compiles the companion on Windows, macOS and Linux using the dependencies pinned in `Cargo.lock`. Windows tests create the native settings dialog and notification menu without saving preferences. Offline checks exercise pairing, reopening, permissions and shutdown on all three platforms using empty media engine fixtures. The Linux and macOS jobs run these checks on the extracted portable archives. For each push to `main`, a separate job attests to the SHA-256 digests of the three standalone executables.
+GitHub Actions runs tests and compiles the companion on Windows, macOS and Linux using the dependencies pinned in `Cargo.lock`. Headless UI tests render all seven languages in light and dark themes. Storage tests on macOS and Linux only write to temporary directories. Windows tests verify the menu and DPI awareness. These checks do not exercise a live graphical session. Offline checks exercise pairing, reopening, permissions and shutdown on all three platforms using empty media engine fixtures. The Linux and macOS jobs run these checks on the extracted portable archives. For each push to `main`, a separate job attests to the SHA-256 digests of the three standalone executables.
 
 Maintainers can run **Build and verify** on `main` with the draft option selected. This attests the two portable archives and SHA256SUMS and creates a draft prerelease for review. Publishing requires a separate decision. We have yet to establish byte-for-byte reproducible builds.
 
