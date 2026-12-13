@@ -12,12 +12,12 @@ import { signUpdate } from './windows-update.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 
-test('beta cannot package an installer', async () => {
+test('beta cannot bundle third-party engines in an offline installer', async () => {
   const cargo = await readFile(join(root, 'Cargo.toml'), 'utf8')
   if (!/^version = "[^"]+-beta\./m.test(cargo)) return
   const result = spawnSync(process.execPath, ['package-preview.mjs', 'unused'], { cwd: root, encoding: 'utf8' })
   assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /installer packaging is suspended/)
+  assert.match(result.stderr, /Use package-desktop\.mjs/)
 })
 
 test('all upstream downloads use HTTPS and pinned SHA-256 digests', async () => {

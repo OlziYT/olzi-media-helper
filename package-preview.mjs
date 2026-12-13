@@ -24,7 +24,7 @@ if (!['linux-x64', 'win32-x64', 'darwin-arm64'].includes(target)) {
 const cargo = await readFile(join(root, 'Cargo.toml'), 'utf8')
 const version = cargo.match(/^version = "(\d+\.\d+\.\d+(?:-beta\.\d+)?)"$/m)?.[1]
 if (!version) throw new Error('Cannot read the package version')
-if (version.includes('-')) throw new Error('Audit beta: installer packaging is suspended')
+if (version.includes('-')) throw new Error('Use package-desktop.mjs for this channel.')
 
 const suffix = platform === 'win32' ? '.exe' : ''
 const executable = `olzi-media-helper${suffix}`

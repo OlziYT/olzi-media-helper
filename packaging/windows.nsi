@@ -65,6 +65,23 @@ LangString Busy ${LANG_GERMAN} "Beende den Helfer im Infobereich und versuche es
 
 !include "${PACKAGE_PAYLOAD}\options.nsh"
 
+!ifdef ONLINE_SETUP
+LangString Fetching ${LANG_ENGLISH} "Downloading and verifying yt-dlp, Deno and FFmpeg..."
+LangString Fetching ${LANG_FRENCH} "Téléchargement et vérification de yt-dlp, Deno et FFmpeg…"
+LangString Fetching ${LANG_SPANISH} "Descargando y verificando yt-dlp, Deno y FFmpeg…"
+LangString Fetching ${LANG_PORTUGUESE} "A transferir e verificar yt-dlp, Deno e FFmpeg…"
+LangString Fetching ${LANG_ITALIAN} "Download e verifica di yt-dlp, Deno e FFmpeg…"
+LangString Fetching ${LANG_GERMAN} "yt-dlp, Deno und FFmpeg werden heruntergeladen und geprüft…"
+LangString Fetching ${LANG_INDONESIAN} "Mengunduh dan memverifikasi yt-dlp, Deno dan FFmpeg…"
+LangString Failed ${LANG_ENGLISH} "Could not download or verify the media engines."
+LangString Failed ${LANG_FRENCH} "Impossible de télécharger ou de vérifier les moteurs multimédias."
+LangString Failed ${LANG_SPANISH} "No se pudieron descargar o verificar los motores multimedia."
+LangString Failed ${LANG_PORTUGUESE} "Não foi possível transferir ou verificar os motores multimédia."
+LangString Failed ${LANG_ITALIAN} "Download o verifica dei motori multimediali non riusciti."
+LangString Failed ${LANG_GERMAN} "Download oder Prüfung der Medienprogramme fehlgeschlagen."
+LangString Failed ${LANG_INDONESIAN} "Gagal mengunduh atau memverifikasi mesin media."
+!endif
+
 Function ChannelChanged
   Pop $0
   SendMessage $ChannelList ${CB_GETCURSEL} 0 0 $0
@@ -208,13 +225,43 @@ Section
     SetErrorLevel 1
     Abort
   unlocked:
+  !ifdef ONLINE_SETUP
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "${PACKAGE_PAYLOAD}\olzi-media-helper.exe"
+  DetailPrint "$(Fetching)"
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\olzi-media-helper.exe" --prepare-engines' $0
+  ${If} ${Errors}
+  ${OrIf} $0 != 0
+    SetErrorLevel 1
+    Abort "$(Failed)"
+  ${EndIf}
+  SetOutPath "$INSTDIR"
+  File "${PACKAGE_PAYLOAD}\THIRD-PARTY.txt"
+  File "${PACKAGE_PAYLOAD}\LICENSE"
+  !endif
   File "${PACKAGE_PAYLOAD}\olzi-media-helper.exe"
   File "${PACKAGE_PAYLOAD}\runtime-lock.json"
   SetOutPath "$INSTDIR\engines"
+  !ifdef ONLINE_SETUP
+  ClearErrors
+  !macro CopyEngine TOOL
+    CopyFiles /SILENT "$PLUGINSDIR\engines\${TOOL}.exe" "$INSTDIR\engines"
+    IfErrors 0 +3
+      SetErrorLevel 1
+      Abort "$(Failed)"
+  !macroend
+  !insertmacro CopyEngine yt-dlp
+  !insertmacro CopyEngine deno
+  !insertmacro CopyEngine ffmpeg
+  !insertmacro CopyEngine ffprobe
+  !else
   File "${PACKAGE_PAYLOAD}\engines\yt-dlp.exe"
   File "${PACKAGE_PAYLOAD}\engines\deno.exe"
   File "${PACKAGE_PAYLOAD}\engines\ffmpeg.exe"
   File "${PACKAGE_PAYLOAD}\engines\ffprobe.exe"
+  !endif
   SetOutPath "$INSTDIR"
   WriteRegStr HKCU "Software\Classes\${SCHEME}" "" "URL:${APP_NAME}"
   WriteRegStr HKCU "Software\Classes\${SCHEME}" "URL Protocol" ""
@@ -263,6 +310,8 @@ Section Uninstall
   Delete "$INSTDIR\engines\ffprobe.exe"
   RMDir "$INSTDIR\engines"
   Delete "$INSTDIR\runtime-lock.json"
+  Delete "$INSTDIR\THIRD-PARTY.txt"
+  Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\version.txt"
   Delete "$INSTDIR\olzi-media-settings.exe"
   Delete "$INSTDIR\olzi-media-helper.exe"
