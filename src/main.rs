@@ -414,6 +414,13 @@ fn open_browser(url: &str) -> std::io::Result<()> {
 // Downloads and encoding happen in separate processes, not on runtime workers.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first = std::env::args_os().nth(1).unwrap_or_default();
+    // The packager must ask the actual binary, not infer capability from its environment.
+    #[cfg(windows)]
+    if first == "--update-capability" {
+        let preview = std::env::args_os().nth(2).is_some_and(|s| s == "--preview");
+        println!("{}", if update::key(preview).is_some() { "signed" } else { "disabled" });
+        return Ok(());
+    }
     if first == "--settings" || first == "--settings-preview" {
         settings::show(
             first == "--settings-preview",

@@ -292,6 +292,7 @@ impl WindowState {
         });
         ui.add_space(14.0);
         ui.horizontal(|ui| {
+            ui.set_min_height(31.0);
             let description = ui.label(tr("language"));
             let width = ui.available_width().min(300.0);
             ui.add_space((ui.available_width() - width).max(0.0));
@@ -337,8 +338,32 @@ impl WindowState {
             tr(if signed { "updateHint" } else { "unavailable" }),
             signed,
         );
-        switch(ui, &mut updates.beta, tr("beta"), tr("betaHint"), true);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 66.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_min_height(66.0);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(31.0);
+                    let description = ui.label(tr("channel"));
+                    let width = ui.available_width().min(185.0);
+                    ui.add_space((ui.available_width() - width).max(0.0));
+                    ComboBox::from_id_salt("update_channel")
+                        .width(width)
+                        .selected_text(tr(if updates.beta { "beta" } else { "stable" }))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut updates.beta, false, tr("stable"));
+                            ui.selectable_value(&mut updates.beta, true, tr("beta"));
+                        })
+                        .response
+                        .labelled_by(description.id);
+                });
+                let hint = if updates.beta { "betaHint" } else { "stableHint" };
+                ui.label(RichText::new(tr(hint)).color(muted).size(12.5));
+            },
+        );
         ui.horizontal(|ui| {
+            ui.set_min_height(31.0);
             let description = ui.label(tr("frequency"));
             let width = ui.available_width().min(185.0);
             ui.add_space((ui.available_width() - width).max(0.0));
@@ -357,7 +382,7 @@ impl WindowState {
                     .labelled_by(description.id);
             });
         });
-        ui.add_space(15.0);
+        ui.add_space(13.0);
         if self.failed {
             ui.colored_label(ui.visuals().error_fg_color, tr("failed"));
         }
@@ -431,7 +456,7 @@ mod tests {
                     login: false,
                     updates: super::super::Updates {
                         automatic: false,
-                        beta: true,
+                        beta: theme == Theme::Dark,
                         hours: 24,
                     },
                 };
@@ -479,11 +504,11 @@ mod tests {
                 use Align2 as A;
                 for (caption, anchor, expected) in [
                     ("olzi Media Helper", A::LEFT_CENTER, pos2(69., 32.)),
-                    (label(language, "language"), A::LEFT_CENTER, pos2(22., 91.)),
+                    (label(language, "language"), A::LEFT_CENTER, pos2(22., 96.)),
                     (label(language, "login"), A::LEFT_CENTER, pos2(22., 139.)),
                     (label(language, "update"), A::LEFT_CENTER, pos2(22., 210.)),
-                    (label(language, "beta"), A::LEFT_CENTER, pos2(22., 281.)),
-                    (label(language, "frequency"), A::LEFT_CENTER, pos2(22., 354.)),
+                    (label(language, "channel"), A::LEFT_CENTER, pos2(22., 288.)),
+                    (label(language, "frequency"), A::LEFT_CENTER, pos2(22., 359.)),
                     ("GitHub", A::LEFT_CENTER, pos2(22., 411.)),
                     (label(language, "cancel"), A::CENTER_CENTER, pos2(310., 411.)),
                     (label(language, "save"), A::CENTER_CENTER, pos2(438., 411.)),

@@ -3,13 +3,13 @@
 !define MUI_ICON "olzi.ico"
 !define MUI_UNICON "olzi.ico"
 !include "FileFunc.nsh"
+!include "nsDialogs.nsh"
 !ifdef LOCAL_PREVIEW
   !define APP_NAME "olzi Media Helper Preview"
   !define SCHEME "olzi-media-preview"
   !define LAUNCH "--desktop-preview"
   !define FROM_PAGE "--from-preview-page"
   !define BACKGROUND "--background-preview"
-  !define SETTINGS "--settings-preview"
   !define PREFS "Software\olzi\MediaHelperPreview"
 !else
   !define APP_NAME "olzi Media Helper"
@@ -17,7 +17,6 @@
   !define LAUNCH "--desktop"
   !define FROM_PAGE "--desktop"
   !define BACKGROUND "--background"
-  !define SETTINGS "--settings"
   !define PREFS "Software\olzi\MediaHelper"
 !endif
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -30,7 +29,16 @@ ShowInstDetails nevershow
 BrandingText "olzi Super Duper Tool Box  ·  ${PACKAGE_VERSION}"
 Var Automatic
 Var Params
+Var Login
+Var AutoUpdate
+Var BetaUpdates
+Var LoginBox
+Var UpdateBox
+Var ChannelList
+Var ChannelInfo
+Var Confirmed
 
+Page custom PreferencesPage PreferencesLeave
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\olzi-media-helper.exe"
 !define MUI_FINISHPAGE_RUN_PARAMETERS "${BACKGROUND}"
@@ -53,7 +61,120 @@ LangString Busy ${LANG_INDONESIAN} "Tutup aplikasi dari area notifikasi dan coba
 LangString Busy ${LANG_ITALIAN} "Chiudi l’assistente dall’area di notifica e riprova."
 LangString Busy ${LANG_GERMAN} "Beende den Helfer im Infobereich und versuche es erneut."
 
+!include "${PACKAGE_PAYLOAD}\options.nsh"
+
+Function ChannelChanged
+  Pop $0
+  SendMessage $ChannelList ${CB_GETCURSEL} 0 0 $0
+  ${If} $0 == 1
+    ${NSD_SetText} $ChannelInfo "$(Setup_betaHint)"
+  ${Else}
+    ${NSD_SetText} $ChannelInfo "$(Setup_stableHint)"
+  ${EndIf}
+FunctionEnd
+
+Function PreferencesPage
+  ${If} $Automatic == 1
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(Setup_settings)" "$(Setup_setupHint)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+
+  ; Only a fresh interactive install starts with the defaults.
+  StrCpy $Login 1
+  StrCpy $AutoUpdate 1
+  StrCpy $BetaUpdates 0
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "DisplayVersion"
+  ReadRegStr $1 HKCU "${RUN_KEY}" "${APP_NAME}"
+  ${If} $0 != ""
+  ${OrIf} ${FileExists} "$INSTDIR\olzi-media-helper.exe"
+    StrCpy $Login 0
+    ${If} $1 == '"$INSTDIR\olzi-media-helper.exe" ${BACKGROUND}'
+      StrCpy $Login 1
+    ${EndIf}
+    ; Existing users without a preference previously had updates off.
+    StrCpy $AutoUpdate 0
+  ${EndIf}
+  ReadRegDWORD $0 HKCU "${PREFS}" "AutoUpdate"
+  ${If} $0 == "0"
+  ${OrIf} $0 == "1"
+    StrCpy $AutoUpdate $0
+  ${EndIf}
+  ReadRegDWORD $0 HKCU "${PREFS}" "BetaUpdates"
+  ${If} $0 == "1"
+    StrCpy $BetaUpdates 1
+  ${EndIf}
+  ClearErrors
+
+  ${NSD_CreateCheckbox} 0 2u 100% 12u "$(Setup_login)"
+  Pop $LoginBox
+  ${NSD_SetState} $LoginBox $Login
+  ${NSD_CreateLabel} 12u 16u 94% 22u "$(Setup_loginHint)"
+  Pop $0
+  ${NSD_CreateCheckbox} 0 43u 100% 12u "$(Setup_update)"
+  Pop $UpdateBox
+  !ifdef SIGNED_UPDATES
+    ${NSD_SetState} $UpdateBox $AutoUpdate
+    ${NSD_CreateLabel} 12u 57u 94% 22u "$(Setup_updateHint)"
+  !else
+    EnableWindow $UpdateBox 0
+    ${NSD_CreateLabel} 12u 57u 94% 22u "$(Setup_unavailable)"
+  !endif
+  Pop $0
+
+  ${NSD_CreateLabel} 0 85u 100% 11u "$(Setup_channel)"
+  Pop $0
+  ${NSD_CreateDropList} 0 98u 65% 48u ""
+  Pop $ChannelList
+  ${NSD_CB_AddString} $ChannelList "$(Setup_stable)"
+  ${NSD_CB_AddString} $ChannelList "$(Setup_beta)"
+  SendMessage $ChannelList ${CB_SETCURSEL} $BetaUpdates 0
+  ${NSD_CreateLabel} 0 116u 100% 22u ""
+  Pop $ChannelInfo
+  ${NSD_OnChange} $ChannelList ChannelChanged
+  Push $ChannelList
+  Call ChannelChanged
+  nsDialogs::Show
+FunctionEnd
+
+Function PreferencesLeave
+  ${NSD_GetState} $LoginBox $Login
+  ${NSD_GetState} $UpdateBox $AutoUpdate
+  SendMessage $ChannelList ${CB_GETCURSEL} 0 0 $BetaUpdates
+  ${If} $BetaUpdates != 0
+  ${AndIf} $BetaUpdates != 1
+    Abort
+  ${EndIf}
+  StrCpy $Confirmed 1
+FunctionEnd
+
+Function SavePreferences
+  ; Silent updates and cancellation never reapply defaults.
+  ${If} $Confirmed != 1
+  ${OrIf} $Automatic == 1
+    Return
+  ${EndIf}
+  ${If} $Login == 1
+    WriteRegStr HKCU "${RUN_KEY}" "${APP_NAME}" '"$INSTDIR\olzi-media-helper.exe" ${BACKGROUND}'
+  ${Else}
+    ReadRegStr $0 HKCU "${RUN_KEY}" "${APP_NAME}"
+    ${If} $0 == '"$INSTDIR\olzi-media-helper.exe" ${BACKGROUND}'
+      DeleteRegValue HKCU "${RUN_KEY}" "${APP_NAME}"
+    ${EndIf}
+  ${EndIf}
+  WriteRegDWORD HKCU "${PREFS}" "BetaUpdates" $BetaUpdates
+  !ifdef SIGNED_UPDATES
+    WriteRegDWORD HKCU "${PREFS}" "AutoUpdate" $AutoUpdate
+  !endif
+FunctionEnd
+
 Function .onInit
+  StrCpy $Confirmed 0
   StrCpy $Automatic 0
   ${GetParameters} $Params
   ClearErrors
@@ -105,10 +226,9 @@ Section
   FileOpen $0 "$INSTDIR\version.txt" w
   FileWrite $0 "${PACKAGE_VERSION}"
   FileClose $0
+  Call SavePreferences
   ${If} $Automatic == 1
     Exec '"$INSTDIR\olzi-media-helper.exe" ${BACKGROUND}'
-  ${ElseIfNot} ${Silent}
-    ExecWait '"$INSTDIR\olzi-media-helper.exe" ${SETTINGS}'
   ${EndIf}
 SectionEnd
 

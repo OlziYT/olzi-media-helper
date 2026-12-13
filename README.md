@@ -8,7 +8,9 @@ olzi Media Helper is the desktop companion for **olzi Super Duper Tool Box**. It
 
 Windows, macOS and Linux share one Rust settings window. Open it from the notification area on Windows, the menu bar on macOS, or a supported StatusNotifier host on Linux. You can also run the companion with `--settings-preview` without any media engines. The settings process exits when the window closes. Its renderer uses OpenGL and follows the desktop theme and display scale where available.
 
-The language defaults to the first supported system language. Sign-in startup is optional and disabled by default on fresh installations. The beta channel controls the GitHub releases link. Automatic installation and scheduled checks are unavailable in these test builds. The signed installer updater targets Windows only.
+The language defaults to the first supported system language. **Stable** selects stable releases only. **Beta** also includes newer prereleases. The GitHub link follows this choice. Changing channels does not downgrade an installed version.
+
+A fresh interactive Windows installation selects Stable and preselects startup at sign-in and automatic updates. Clear either checkbox before installation or change it in Settings. The installer only offers automatic installation when the packaged binary can verify signed updates. Reinstalling keeps existing choices and silent updates leave preferences untouched. Portable builds do not enable startup by default. Scheduled checks and automatic installation are unavailable in these test builds. The signed updater targets Windows only.
 
 **First planned stable release · 1.0.0**
 
