@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -16,7 +16,14 @@ const version = cargo.match(/^version = "(\d+\.\d+\.\d+(?:-beta\.\d+)?)"$/m)?.[1
 assert.ok(version, 'Missing package version')
 const origin = 'http://127.0.0.1:3000'
 const output = await mkdtemp(join(tmpdir(), 'olzi-media-check-'))
-const helper = spawn(process.argv[3] ?? join('target', 'release', binary), [engines, output], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 30000 })
+// Check the packaged Linux launcher with no user-dirs.dirs file and no output override.
+const minimalDesktop = process.platform === 'linux' && Boolean(process.argv[3])
+if (minimalDesktop) await mkdir(join(output, 'Downloads'))
+const helper = spawn(process.argv[3] ?? join('target', 'release', binary), minimalDesktop ? [engines] : [engines, output], {
+  env: minimalDesktop ? { ...process.env, HOME: output, XDG_CONFIG_HOME: join(output, '.config') } : process.env,
+  stdio: ['ignore', 'pipe', 'inherit'],
+  timeout: 30000,
+})
 const closed = once(helper, 'close')
 const lines = createInterface({ input: helper.stdout })
 
