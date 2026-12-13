@@ -50,3 +50,17 @@ See the [security policy](SECURITY.md) for what these checks cover and how to re
 ## Rights
 
 © 2026 OlziYT. All rights reserved. You may review the source and use the official software. Reusing the code requires prior written permission from OlziYT. See the [proprietary license](LICENSE) and [third-party notice](NOTICE.md).
+
+## Distribution checks
+
+| Native target | Automated coverage | Remaining manual checks |
+| --- | --- | --- |
+| Windows x64 | Rust and packaging tests, offline connection and shutdown | Clean install, update and removal, antivirus review |
+| Linux x64 (amd64) | Offline connection from an extracted disposable Debian package with empty engine fixtures | Desktop integration on a clean system with glibc 2.39 or newer |
+| macOS Apple silicon (arm64) | Portable archive, offline connection and visible settings window on a hosted Mac | Gatekeeper, menu bar and real installation on a clean Mac |
+
+A manual **Build and verify** run on main also downloads the locked native Linux and macOS tools, verifies archive and executable hashes, and queries their versions. Leave **draft_beta** unchecked to test without creating a release. For a stable Cargo version the Linux job additionally builds a full Debian package and checks its contents and connection without uploading it. Only select **stage_deb** to keep a seven-day Actions artifact. An artifact in a public repository is downloadable. Review third-party redistribution rights, notices and corresponding source obligations before that run. No APT repository is configured.
+
+After a maintainer publishes an immutable stable release with the official Windows installer, **Prepare WinGet manifests** generates review files from the exact release URL and SHA-256 digest. Validate the downloaded version folder with `winget validate --manifest <folder>`. Check the publisher, the proposed identifier `OlziYT.MediaHelper`, the installed files and silent install/uninstall on clean Windows before submitting the first [community manifest](https://learn.microsoft.com/windows/package-manager/package/repository). The workflow has no submission credentials and skips prereleases. After acceptance, [WinGetCreate](https://github.com/microsoft/winget-create/blob/main/doc/update.md) can prepare later updates.
+
+Adding a CPU target requires a matching native runner, four verified engines, packaging and end-to-end testing. An architecture alias alone does not provide that coverage.

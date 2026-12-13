@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      stage_deb:
+        description: Upload a stable Debian artifact after redistribution review
+        type: boolean
+        default: false
       draft_beta:
         description: Stage a portable beta as a draft prerelease
         type: boolean
@@ -24,6 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-24.04]
+    outputs:
+      beta: ${{ steps.track.outputs.beta }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -34,10 +40,27 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Require a native runner with a matching engine bundle
+        run: node -e "const t = process.platform + '-' + process.arch; console.log(t); if (!Object.hasOwn(require('./runtime-lock.json').targets,t)) process.exit(1)"
       - run: rustc --version
       - run: cargo test --locked
       - run: node --test audit.test.mjs
       - run: cargo build --release --locked
+      - name: Check a real settings window on Apple silicon
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          lipo -verify_arch arm64 target/release/olzi-media-helper
+          swiftc packaging/check-window.swift -o "$RUNNER_TEMP/check-window"
+          target/release/olzi-media-helper --settings-preview &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          "$RUNNER_TEMP/check-window" "$pid"
+      - name: Build, extract and run a disposable Debian package offline
+        if: runner.os == 'Linux'
+        run: node packaging/check-deb.mjs
       - name: Test Windows pairing, reopening and shutdown offline
         if: runner.os == 'Windows'
         shell: pwsh
@@ -47,8 +70,17 @@ jobs:
             New-Item -ItemType File -Path "fixtures/$engine.exe" | Out-Null
           }
           node smoke-test.mjs fixtures
+      - name: Identify the release track
+        id: track
+        shell: bash
+        run: |
+          if grep -Eq '^version = "[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+"' Cargo.toml; then
+            echo "beta=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "beta=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Test the extracted portable beta offline
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && steps.track.outputs.beta == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -62,10 +94,34 @@ jobs:
             sh -n "$script"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os != 'Windows' && github.event_name == 'workflow_dispatch' && inputs.draft_beta && github.ref == 'refs/heads/main' && github.repository == 'OlziYT/olzi-media-helper'
+        if: runner.os != 'Windows' && steps.track.outputs.beta == 'true' && github.event_name == 'workflow_dispatch' && inputs.draft_beta && github.ref == 'refs/heads/main' && github.repository == 'OlziYT/olzi-media-helper'
         with:
           name: portable-${{ matrix.os }}
           path: olzi-media-helper-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify native engines on a manual run
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          engines=$(node prepare-engines.mjs)
+          "$engines/yt-dlp" --ignore-config --no-plugin-dirs --version
+          "$engines/deno" --version
+          "$engines/ffmpeg" -version
+          "$engines/ffprobe" -version
+          if [[ "$RUNNER_OS" == Linux && "${{ steps.track.outputs.beta }}" == false ]]; then
+            node package-preview.mjs "$engines" dist --deb
+            dpkg-deb --info dist/*.deb
+            dpkg-deb --extract dist/*.deb "$RUNNER_TEMP/full"
+            node smoke-test.mjs "$RUNNER_TEMP/full/usr/lib/olzi-media-helper/engines" "$RUNNER_TEMP/full/usr/bin/olzi-media-helper"
+            (cd dist && sha256sum *.deb > SHA256SUMS)
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.stage_deb && runner.os == 'Linux' && steps.track.outputs.beta == 'false' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        with:
+          name: debian-amd64-review
+          path: dist/
           if-no-files-found: error
           retention-days: 7
       - name: Record the unbundled binary digest without publishing an executable
@@ -107,8 +163,8 @@ jobs:
           set -euo pipefail
           cat digests/digest-*/digest.sha256 | tr -d '\r' | sort -k2 > SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 3
-          for os in Windows Linux macOS; do
-            grep -Eq "^[a-f0-9]{64}  olzi-media-helper-$os-(X64|ARM64)$" SHA256SUMS
+          for target in Windows-X64 Linux-X64 macOS-ARM64; do
+            grep -Eq "^[a-f0-9]{64}  olzi-media-helper-$target$" SHA256SUMS
           done
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -118,8 +174,8 @@ jobs:
 
   draft:
     name: Stage portable prerelease
-    needs: provenance
-    if: github.event_name == 'workflow_dispatch' && inputs.draft_beta && github.repository == 'OlziYT/olzi-media-helper' && github.ref == 'refs/heads/main'
+    needs: [verify, provenance]
+    if: needs.verify.outputs.beta == 'true' && github.event_name == 'workflow_dispatch' && inputs.draft_beta && github.repository == 'OlziYT/olzi-media-helper' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

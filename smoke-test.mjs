@@ -16,7 +16,7 @@ const version = cargo.match(/^version = "(\d+\.\d+\.\d+(?:-beta\.\d+)?)"$/m)?.[1
 assert.ok(version, 'Missing package version')
 const origin = 'http://127.0.0.1:3000'
 const output = await mkdtemp(join(tmpdir(), 'olzi-media-check-'))
-const helper = spawn(join('target', 'release', binary), [engines, output], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 30000 })
+const helper = spawn(process.argv[3] ?? join('target', 'release', binary), [engines, output], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 30000 })
 const closed = once(helper, 'close')
 const lines = createInterface({ input: helper.stdout })
 
