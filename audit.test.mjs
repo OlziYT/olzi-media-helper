@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { writeManifests } from './packaging/winget.mjs'
 import { setupStrings } from './packaging/setup-strings.mjs'
 import { signUpdate } from './windows-update.mjs'
 
@@ -29,31 +30,34 @@ test('all upstream downloads use HTTPS and pinned SHA-256 digests', async () => 
   }
 })
 
-test('Windows rejects a modified engine even when the local checksum file agrees', async () => {
-  const lock = JSON.parse(await readFile(join(root, 'runtime-lock.json'), 'utf8'))
-  const assets = lock.targets['win32-x64']
-  const names = assets.flatMap(asset => Object.keys(asset.files))
-  assert.deepEqual(Object.keys(lock.windowsExecutableSha256).sort(), [...names].sort())
-  for (const name of names) assert.match(lock.windowsExecutableSha256[name], /^[0-9a-f]{64}$/)
-  const hash = data => createHash('sha256').update(data).digest('hex')
-  const dir = await mkdtemp(join(tmpdir(), 'olzi-engine-check-'))
-  try {
-    const cache = join(dir, 'win32-x64-' + hash(JSON.stringify(assets)).slice(0, 16))
-    await mkdir(cache)
-    const name = names[0]
-    await writeFile(join(cache, name), 'fixture')
-    await writeFile(join(cache, 'SHA256.json'), JSON.stringify({ [name]: hash('fixture') }))
-    const child = spawnSync(process.execPath, ['prepare-engines.mjs', 'win32-x64'], {
-      cwd: root, encoding: 'utf8', timeout: 10000,
-      env: { ...process.env, OLZI_MEDIA_ENGINES_DIR: dir },
-    })
-    assert.notEqual(child.status, 0)
-    assert.match(child.stderr, /does not match the repository digest/)
-  }
-  finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-})
+for (const target of ['win32-x64', 'linux-x64', 'darwin-arm64']) {
+  test(`${target} rejects a modified engine even when the local checksum file agrees`, async () => {
+    const lock = JSON.parse(await readFile(join(root, 'runtime-lock.json'), 'utf8'))
+    const assets = lock.targets[target]
+    const digests = target === 'win32-x64' ? lock.windowsExecutableSha256 : lock.unixExecutableSha256[target]
+    const names = assets.flatMap(asset => Object.keys(asset.files))
+    assert.deepEqual(Object.keys(digests).sort(), [...names].sort())
+    for (const name of names) assert.match(digests[name], /^[0-9a-f]{64}$/)
+    const hash = data => createHash('sha256').update(data).digest('hex')
+    const dir = await mkdtemp(join(tmpdir(), 'olzi-engine-check-'))
+    try {
+      const cache = join(dir, target + '-' + hash(JSON.stringify(assets)).slice(0, 16))
+      await mkdir(cache)
+      const name = names[0]
+      await writeFile(join(cache, name), 'fixture')
+      await writeFile(join(cache, 'SHA256.json'), JSON.stringify({ [name]: hash('fixture') }))
+      const child = spawnSync(process.execPath, ['prepare-engines.mjs', target], {
+        cwd: root, encoding: 'utf8', timeout: 10000,
+        env: { ...process.env, OLZI_MEDIA_ENGINES_DIR: dir },
+      })
+      assert.notEqual(child.status, 0)
+      assert.match(child.stderr, /does not match the repository digest/)
+    }
+    finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+}
 
 test('release signing binds the official asset, version, expiry, size and digest', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'olzi-manifest-test-'))
@@ -135,4 +139,29 @@ test('only confirmed Windows installs apply user choices, with stable defaults',
     assert.ok(save.includes('WriteRegDWORD HKCU "${PREFS}" "' + key + '" $' + key))
   }
   assert.doesNotMatch(save, /CheckHours|Language/)
+})
+
+test('WinGet only accepts an immutable stable release with the exact x64 installer', async () => {
+  const name = 'olzi-media-helper-1.0.0-win32-x64.exe'
+  const asset = {
+    name, state: 'uploaded', digest: 'sha256:' + 'a'.repeat(64),
+    browser_download_url: 'https://github.com/OlziYT/olzi-media-helper/releases/download/v1.0.0/' + name,
+  }
+  const release = { tag_name: 'v1.0.0', draft: false, prerelease: false, immutable: true, assets: [asset] }
+  const dir = await mkdtemp(join(tmpdir(), 'olzi-winget-'))
+  try {
+    for (const change of [{ draft: true }, { prerelease: true }, { immutable: false }, { tag_name: 'v1.0.0-beta.3' }]) {
+      await assert.rejects(writeManifests({ ...release, ...change }, dir), /immutable stable/)
+    }
+    for (const assets of [[], [asset, asset], [{ ...asset, digest: '' }], [{ ...asset, browser_download_url: 'https://example.org' }]]) {
+      await assert.rejects(writeManifests({ ...release, assets }, dir), /invalid Windows asset/)
+    }
+    const folder = await writeManifests(release, dir)
+    const yaml = await readFile(join(folder, 'OlziYT.MediaHelper.installer.yaml'), 'utf8')
+    assert.ok(yaml.includes('InstallerSha256: ' + 'A'.repeat(64)))
+    assert.ok(yaml.includes('InstallerUrl: ' + asset.browser_download_url))
+  }
+  finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

@@ -641,6 +641,7 @@ fn classify_error(error: &str) -> &'static str {
     } else if error.contains("Requested format is not available") {
         "analysisExpired"
     } else if error.contains("Video unavailable")
+        || error.contains("video is unavailable")
         || error.contains("Private video")
         || error.contains("login")
         || error.contains("not available")
@@ -660,6 +661,13 @@ async fn json<T: DeserializeOwned>(command: &mut Command) -> MediaResult<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_videos_are_distinct_from_expired_formats_and_throttling() {
+        assert_eq!(classify_error("ERROR: [youtube] This video is unavailable"), "unavailable");
+        assert_eq!(classify_error("Requested format is not available"), "analysisExpired");
+        assert_eq!(classify_error("This video is unavailable: HTTP Error 429"), "limited");
+    }
 
     #[test]
     fn preview_accepts_only_raster_data_and_short_plain_captions() {

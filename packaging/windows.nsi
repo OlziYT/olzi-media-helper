@@ -224,6 +224,8 @@ Section
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${PACKAGE_VERSION}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "OlziYT"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '$\"$INSTDIR\uninstall.exe$\" /S'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '$\"$INSTDIR\uninstall.exe$\"'
   FileOpen $0 "$INSTDIR\version.txt" w
   FileWrite $0 "${PACKAGE_VERSION}"

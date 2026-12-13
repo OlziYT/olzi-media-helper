@@ -2,8 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildDeb } from './packaging/debian.mjs'
 import { setupStrings } from './packaging/setup-strings.mjs'
 import { signUpdate } from './windows-update.mjs'
 
@@ -11,7 +12,9 @@ const root = fileURLToPath(new URL('.', import.meta.url))
 const { platform, arch } = process
 const target = `${platform}-${arch}`
 const local = process.argv.includes('--local')
-const [engineDirectory, outputDirectory = join(root, 'dist')] = process.argv.slice(2).filter(arg => arg !== '--local')
+const deb = process.argv.includes('--deb')
+if (deb && (local || target !== 'linux-x64')) throw new Error('Expected Linux x64')
+const [engineDirectory, outputDirectory = join(root, 'dist')] = process.argv.slice(2).filter(arg => arg !== '--local' && arg !== '--deb')
 if (local && target !== 'win32-x64') throw new Error('Local desktop preview requires Windows x64')
 if (!engineDirectory) throw new Error('Usage: package-preview.mjs <engines-directory> [output-directory]')
 if (!['linux-x64', 'win32-x64', 'darwin-arm64'].includes(target)) {
@@ -39,47 +42,16 @@ async function payload(directory) {
   for (const name of engineNames) {
     const destination = join(directory, 'engines', name)
     await copyFile(join(engineDirectory, name), destination)
-    if (target === 'win32-x64') {
+    {
+      const pins = target === 'win32-x64' ? lock.windowsExecutableSha256 : lock.unixExecutableSha256[target]
       const hash = createHash('sha256')
       for await (const chunk of createReadStream(destination)) hash.update(chunk)
-      if (hash.digest('hex') !== lock.windowsExecutableSha256?.[name]) {
-        throw new Error(`Refusing to package a Windows engine with an unexpected digest: ${name}`)
+      if (hash.digest('hex') !== pins?.[name]) {
+        throw new Error(`Refusing to package an engine with an unexpected digest: ${name}`)
       }
     }
     await chmod(destination, 0o755)
   }
-}
-
-async function linux() {
-  const lib = join(stage, 'usr', 'lib', 'olzi-media-helper')
-  const bin = join(stage, 'usr', 'bin')
-  const applications = join(stage, 'usr', 'share', 'applications')
-  const control = join(stage, 'DEBIAN')
-  for (const directory of [lib, bin, applications, control]) await mkdir(directory, { recursive: true })
-  await payload(lib)
-  await symlink(relative(bin, join(lib, executable)), join(bin, executable))
-  await writeFile(join(control, 'control'), [
-    'Package: olzi-media-helper',
-    `Version: ${version}~preview1`,
-    'Section: video',
-    'Priority: optional',
-    'Architecture: amd64',
-    'Depends: xdg-utils',
-    'Maintainer: olzi Super Duper Tool Box',
-    'Description: Desktop companion for the olzi media downloads tool (preview)',
-    '',
-  ].join('\n'))
-  await writeFile(join(applications, 'dev.olzi.MediaHelper.desktop'), [
-    '[Desktop Entry]',
-    'Type=Application',
-    'Name=olzi Media Helper',
-    'Exec=/usr/bin/olzi-media-helper --desktop',
-    'Terminal=false',
-    'Categories=AudioVideo;',
-    'MimeType=x-scheme-handler/olzi-media;',
-    '',
-  ].join('\n'))
-  execFileSync('dpkg-deb', ['--root-owner-group', '--build', stage, artifact], { stdio: 'inherit' })
 }
 
 async function mac() {
@@ -135,8 +107,9 @@ async function windows() {
 }
 
 const artifactExtension = { linux: 'deb', darwin: 'dmg', win32: 'exe' }
-const artifact = join(output, local ? 'olzi-media-helper-local-win32-x64.exe' : `olzi-media-helper-${version}-preview-${target}.${artifactExtension[platform]}`)
+const artifact = join(output, local ? 'olzi-media-helper-local-win32-x64.exe' : `olzi-media-helper-${version}-${deb ? '' : 'preview-'}${target}.${artifactExtension[platform]}`)
 try {
+  const linux = () => buildDeb({ stage, artifact, version, payload, preview: !deb })
   await { linux, darwin: mac, win32: windows }[platform]()
   console.log(artifact)
 }

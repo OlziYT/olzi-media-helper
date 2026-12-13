@@ -21,8 +21,9 @@ const stampName = 'SHA256.json'
 const names = assets.flatMap(asset => Object.keys(asset.files))
 
 function assertPinned(name, digest) {
-  if (target === 'win32-x64' && lock.windowsExecutableSha256?.[name] !== digest) {
-    throw new Error(`Windows engine does not match the repository digest: ${name}`)
+  const expected = target === 'win32-x64' ? lock.windowsExecutableSha256 : lock.unixExecutableSha256[target]
+  if (expected?.[name] !== digest) {
+    throw new Error(`${target} engine does not match the repository digest: ${name}`)
   }
 }
 

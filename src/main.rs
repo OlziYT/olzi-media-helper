@@ -411,6 +411,18 @@ fn open_browser(url: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+fn default_download_dir() -> Option<PathBuf> {
+    let configured = dirs::download_dir();
+    // Minimal Linux desktops may not define XDG_DOWNLOAD_DIR. Never create
+    // directories on startup or override an explicitly configured location.
+    #[cfg(target_os = "linux")]
+    let configured = configured.or_else(|| {
+        let fallback = dirs::home_dir()?.join("Downloads");
+        fallback.is_dir().then_some(fallback)
+    });
+    configured
+}
+
 // Downloads and encoding happen in separate processes, not on runtime workers.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first = std::env::args_os().nth(1).unwrap_or_default();
@@ -486,7 +498,7 @@ async fn serve(
     } else {
         args.next().map(PathBuf::from)
     }
-    .or_else(dirs::download_dir)
+    .or_else(default_download_dir)
     .ok_or("Download directory unavailable")?;
     let origin = HeaderValue::from_static(page_origin);
     let listener = match tokio::net::TcpListener::bind(HOST).await {
