@@ -1,36 +1,19 @@
 version: 2
+
+# Batch routine upgrades across Cargo and Actions. Security fixes run separately.
+multi-ecosystem-groups:
+  maintenance:
+    schedule:
+      interval: monthly
+      time: '09:00'
+      timezone: Europe/Paris
+
 updates:
   - package-ecosystem: cargo
     directory: /
-    schedule:
-      interval: weekly
-      day: monday
-      time: '09:00'
-      timezone: Europe/Paris
-    open-pull-requests-limit: 6
-    cooldown:
-      default-days: 3
-    groups:
-      # Hmac<Sha256> requires both crates to use the same digest traits.
-      rustcrypto:
-        applies-to: version-updates
-        patterns: ['hmac', 'sha2']
-      rust-maintenance:
-        applies-to: version-updates
-        patterns: ['*']
-        update-types: [minor, patch]
+    patterns: ['*']
+    multi-ecosystem-group: maintenance
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
-      day: monday
-      time: '09:30'
-      timezone: Europe/Paris
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 3
-    groups:
-      actions-maintenance:
-        applies-to: version-updates
-        patterns: ['*']
-        update-types: [minor, patch]
+    patterns: ['*']
+    multi-ecosystem-group: maintenance
