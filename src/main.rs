@@ -166,7 +166,8 @@ async fn info(State(app): State<Shared>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "protocol": 2, "desktop": app.local_desktop,
         "platforms": source::PLATFORMS,
-        "audioFormats": media::AUDIO_FORMATS
+        "audioFormats": media::AUDIO_FORMATS,
+        "videoFormats": ["mp4", "mkv"]
     }))
 }
 
@@ -250,6 +251,8 @@ struct InspectRequest {
     url: String,
     #[serde(default)]
     preview: bool,
+    #[serde(default)]
+    matroska: bool,
 }
 
 #[derive(Serialize)]
@@ -283,7 +286,7 @@ async fn inspect(
     tokio::spawn(async move {
         let result = tokio::select! {
             _ = cancelled => Err("cancelled"),
-            result = tokio::time::timeout(Duration::from_secs(90), app.engines.inspect(url, data.preview)) => {
+            result = tokio::time::timeout(Duration::from_secs(90), app.engines.inspect(url, data.preview, data.matroska)) => {
                 result.unwrap_or(Err("timeout"))
             }
         };

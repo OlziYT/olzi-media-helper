@@ -36,7 +36,7 @@
     "updateHint": "Le compagnon installe les versions signées quand il est au repos.",
     "unavailable": "L’installation automatique est indisponible dans cette version.",
     "beta": "Inclure les versions bêta",
-    "betaHint": "Les bêtas permettent de tester les nouveautés et peuvent être moins stables.",
+    "betaHint": "Testez les nouveautés en avance. Les bêtas sont moins stables.",
     "frequency": "Rechercher des mises à jour",
     "six": "Toutes les 6 heures",
     "daily": "Chaque jour",

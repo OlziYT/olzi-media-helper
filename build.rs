@@ -7,6 +7,11 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    println!("cargo:rerun-if-changed=packaging/settings.manifest");
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTINPUT:packaging/settings.manifest");
+    }
     let sdk = PathBuf::from(env::var_os("ProgramFiles(x86)").expect("Windows SDK"))
         .join(r"Windows Kits\10\bin");
     let mut kits: Vec<_> = std::fs::read_dir(sdk).into_iter().flatten().flatten()
