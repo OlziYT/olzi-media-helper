@@ -50,6 +50,7 @@ try {
     version, protocol: 2, desktop: false,
     platforms: ['YouTube', 'Instagram', 'TikTok', 'X', 'Vimeo'],
     audioFormats: ['mp3', 'wav', 'flac'],
+    videoFormats: ['mp4', 'mkv'],
   })
   await request('connect', 403, { challenge })
   await request('ticket', 401, {})
