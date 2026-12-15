@@ -65,7 +65,7 @@ impl ksni::Tray for Tray {
                 activate: Box::new(|this: &mut Self| {
                     let app = this.app.clone();
                     tokio::spawn(async move {
-                        let _ = crate::quit(axum::extract::State(app)).await;
+                        let _ = crate::quit(axum::extract::State(app), Default::default()).await;
                     });
                 }),
                 ..Default::default()

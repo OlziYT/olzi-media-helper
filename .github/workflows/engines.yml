@@ -5,6 +5,8 @@ on:
     paths:
       - Cargo.lock
       - runtime-lock.json
+      - packaging/mcp-clients.json
+      - check-mcp-clients.py
       - .github/workflows/engines.yml
   schedule:
     - cron: '17 6 * * *'
@@ -44,3 +46,6 @@ jobs:
         run: node check-engine-updates.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      - name: Check MCP client paths and formats against agent-config
+        if: ${{ !cancelled() }}
+        run: python3 check-mcp-clients.py

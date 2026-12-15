@@ -2512,8 +2512,9 @@ dependencies = [
 
 [[package]]
 name = "olzi-media-helper"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
+ "arboard",
  "axum",
  "base64",
  "dirs",
@@ -2530,10 +2531,12 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "tokio",
+ "toml_edit",
  "tower-http",
  "tray-icon",
  "ureq",
  "url",
+ "windows",
  "windows-sys 0.101.0",
  "winit",
  "winreg",
