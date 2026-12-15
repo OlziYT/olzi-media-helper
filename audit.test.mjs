@@ -116,7 +116,7 @@ test('the seven settings translations and Windows shell resources are complete',
   for (const language of Object.values(labels)) {
     assert.match(language.loginWindows, /\bWindows\b/)
     assert.ok(!language.login.includes('Windows'))
-    for (const field of ['channel', 'stable', 'beta', 'loginWindows', 'update', 'setupHint']) {
+    for (const field of ['channel', 'stable', 'beta', 'loginWindows', 'update', 'setupHint', 'mcp', 'mcpHint']) {
       assert.ok(strings.includes('"' + language[field] + '"'))
     }
   }
@@ -137,11 +137,37 @@ test('only confirmed Windows installs apply user choices, with stable defaults',
   assert.doesNotMatch(page, /WriteReg|DeleteReg/)
   assert.match(save, /\$Confirmed != 1[\s\S]+\$Automatic == 1\s+Return/)
   assert.match(save, /!ifdef SIGNED_UPDATES\s+WriteRegDWORD .*"AutoUpdate"/)
-  for (const key of ['AutoUpdate', 'BetaUpdates']) {
+  assert.match(page, /StrCpy \$McpEnabled 0/)
+  assert.match(section('PreferencesLeave'), /NSD_GetState\} \$McpBox \$McpEnabled/)
+  assert.match(script, /MUI_FINISHPAGE_RUN_FUNCTION LaunchHelper/)
+  assert.match(section('LaunchHelper'), /\$Confirmed == 1[\s\S]*\$Automatic != 1[\s\S]*\$PreviousMcp == 0[\s\S]*\$McpEnabled == 1[\s\S]*--mcp-setup/)
+  assert.equal(script.match(/--mcp-setup/g)?.length, 1)
+  for (const key of ['AutoUpdate', 'BetaUpdates', 'McpEnabled']) {
     assert.ok(page.includes('ReadRegDWORD $0 HKCU "${PREFS}" "' + key + '"'))
     assert.ok(save.includes('WriteRegDWORD HKCU "${PREFS}" "' + key + '" $' + key))
   }
   assert.doesNotMatch(save, /CheckHours|Language/)
+})
+
+test('Windows setup checks the installed companion before progress and again before replacement', async () => {
+  const script = (await readFile(join(root, 'packaging/windows.nsi'), 'utf8')).replaceAll('\r', '')
+  const guard = script.split('Function CheckCompanion\n')[1].split('FunctionEnd')[0]
+  const leave = script.split('Function PreferencesLeave\n')[1].split('FunctionEnd')[0]
+  const install = script.split('\nSection\n')[1].split('SectionEnd')[0]
+  assert.match(leave, /Call CheckCompanion\s+StrCpy \$Confirmed 1/)
+  assert.match(guard, /ExecWait '"\$PLUGINSDIR\\olzi-media-helper\.exe" --prepare-install "\$INSTDIR\\olzi-media-helper\.exe" \$\{BACKGROUND\}'/)
+  assert.match(guard, /\$0 == 10\s+MessageBox MB_RETRYCANCEL.*\$\(Working\).*IDRETRY retry/)
+  assert.match(guard, /\$0 == 12\s+MessageBox MB_RETRYCANCEL.*\$\(Setup_updateMcp\).*IDRETRY retry/)
+  assert.match(install, /Call BeginReplacement\s+Call CheckCompanion/)
+  assert.match(guard, /\$PreviousMcp == 1[\s\S]*\$McpEnabled == 1[\s\S]*StrCpy \$KeepLegacy 1/)
+  assert.match(install, /Call PreserveLegacySession\s+Goto installed/)
+  assert.match(guard, /MessageBox MB_RETRYCANCEL.*\$\(InUse\).*IDRETRY retry/)
+  assert.doesNotMatch(guard, /taskkill|TerminateProcess|--prepare-engines/i)
+  assert.match(install, /\$Confirmed != 1\s+Call CheckCompanion[\s\S]*--prepare-engines[\s\S]*Call CheckCompanion[\s\S]*File "\$\{PACKAGE_PAYLOAD\}\\olzi-media-helper\.exe"/)
+  for (const key of ['Working', 'InUse']) {
+    const locales = script.split('\n').filter(line => line.startsWith('LangString ' + key + ' ')).map(line => line.split(' ')[2])
+    assert.equal(new Set(locales).size, 7)
+  }
 })
 
 test('WinGet only accepts an immutable stable release with the exact x64 installer', async () => {

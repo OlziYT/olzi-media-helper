@@ -10,17 +10,39 @@ use std::{
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+#[path = "tracks.rs"]
+mod tracks;
+#[cfg(test)]
+#[path = "media_tests.rs"]
+mod media_tests;
+pub use tracks::{Selection, Tracks};
+
 pub const AUDIO_FORMATS: [&str; 3] = ["mp3", "wav", "flac"];
 
 const ANALYSIS_LIMIT: Duration = Duration::from_secs(5 * 60);
 type MediaResult<T> = Result<T, &'static str>;
+
+pub enum Destination {
+    Desktop { preview: bool },
+    Fixed(PathBuf),
+}
+
+impl Destination {
+    fn resolve(&self) -> MediaResult<PathBuf> {
+        let path = match self {
+            Self::Desktop { preview } => crate::settings::download_dir(*preview).map_err(|_| "disk")?,
+            Self::Fixed(path) => path.clone(),
+        };
+        path.canonicalize().map_err(|_| "disk")
+    }
+}
 
 pub struct Engines {
     yt_dlp: PathBuf,
     deno: PathBuf,
     ffmpeg: PathBuf,
     ffprobe: PathBuf,
-    output: PathBuf,
+    output: Destination,
 }
 
 pub struct ReadyFile {
@@ -40,6 +62,7 @@ pub struct Analysis {
     filename: String,
     created: Instant,
     pub profiles: Vec<Profile>,
+    pub tracks: Tracks,
 }
 
 impl Analysis {
@@ -60,11 +83,11 @@ impl Analysis {
 
 #[derive(Clone, Serialize)]
 pub struct Profile {
-    id: String,
-    kind: &'static str,
-    width: Option<u32>,
-    height: Option<u32>,
-    fps: Option<f64>,
+    pub id: String,
+    pub kind: &'static str,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<f64>,
     silent: bool,
     #[serde(skip)]
     source: Source,
@@ -72,6 +95,7 @@ pub struct Profile {
 
 #[derive(Clone)]
 enum Source {
+    Transcript,
     Audio(String),
     Combined(String),
     Progressive(String),
@@ -81,6 +105,11 @@ enum Source {
 
 #[derive(Deserialize)]
 struct Metadata {
+    language: Option<String>,
+    #[serde(default)]
+    subtitles: serde_json::Value,
+    #[serde(default)]
+    automatic_captions: serde_json::Value,
     #[serde(rename = "_type")]
     entry_type: Option<String>,
     id: Option<String>,
@@ -121,6 +150,8 @@ fn image_data(bytes: &[u8]) -> Option<String> {
 
 #[derive(Deserialize)]
 struct Format {
+    language: Option<String>,
+    language_preference: Option<i32>,
     format_id: String,
     protocol: Option<String>,
     ext: Option<String>,
@@ -161,7 +192,7 @@ impl Format {
 }
 
 impl Engines {
-    pub fn new(engines: PathBuf, output: PathBuf) -> std::io::Result<Self> {
+    pub fn new(engines: PathBuf, output: Destination) -> std::io::Result<Self> {
         let engines = engines.canonicalize()?;
         let binary = |name| -> std::io::Result<PathBuf> {
             let path = engines.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -175,7 +206,7 @@ impl Engines {
             deno: binary("deno")?,
             ffmpeg: binary("ffmpeg")?,
             ffprobe: binary("ffprobe")?,
-            output: output.canonicalize()?,
+            output,
         })
     }
 
@@ -207,6 +238,7 @@ impl Engines {
         source: source::Source,
         preview: bool,
         matroska: bool,
+        include_tracks: bool,
     ) -> MediaResult<(Analysis, Option<Preview>)> {
         let info = run(self.yt_dlp().args([
             "--dump-single-json",
@@ -228,6 +260,11 @@ impl Engines {
         {
             return Err("unavailable");
         }
+        let tracks = if include_tracks {
+            Tracks::discover(&metadata, source.platform)
+        } else {
+            Tracks::default()
+        };
         let id = metadata
             .id
             .filter(|id| source::valid_id(id))
@@ -239,7 +276,16 @@ impl Engines {
         {
             return Err("unavailable");
         }
-        let profiles = profiles(&metadata.formats.ok_or("noFormats")?, source.platform, matroska);
+        let mut profiles = profiles(metadata.formats.as_deref().unwrap_or_default(), source.platform, matroska);
+        tracks.add_transcripts(&mut profiles);
+        if include_tracks {
+            // Track selections from a stale browser tab must never apply to a different video.
+            let mut nonce = [0; 12];
+            getrandom::fill(&mut nonce).map_err(|_| "engine")?;
+            for profile in &mut profiles {
+                profile.id = format!("{}-{}", hex::encode(nonce), profile.id);
+            }
+        }
         if profiles.is_empty() {
             return Err("noFormats");
         }
@@ -262,6 +308,7 @@ impl Engines {
             info: info.into(),
             filename: format!("{}-{id}", source.platform),
             profiles,
+            tracks,
             created: Instant::now(),
         };
         Ok((analysis, preview))
@@ -331,13 +378,19 @@ impl Engines {
         &self,
         analysis: &Analysis,
         profile: &Profile,
+        selection: &Selection,
         browser: bool,
         processing: impl Future<Output = ()>,
     ) -> MediaResult<Output> {
+        let plan = analysis.tracks.resolve(profile, selection)?;
         let mut builder = tempfile::Builder::new();
         builder.prefix(".olzi-media-");
-        let staging = if browser { builder.tempdir() } else { builder.tempdir_in(&self.output) }
-            .map_err(|_| "disk")?;
+        // Read settings once per job so a change cannot move an in-flight download.
+        let output = (!browser).then(|| self.output.resolve()).transpose()?;
+        let staging = match &output {
+            Some(path) => builder.tempdir_in(path),
+            None => builder.tempdir(),
+        }.map_err(|_| "disk")?;
         let first = staging.path().join("source");
         let second = staging.path().join("audio");
         let result = staging.path().join(format!("result.{}", profile.kind));
@@ -346,8 +399,14 @@ impl Engines {
             .args(["-nostdin", "-v", "error", "-n", "-i"])
             .arg(&first);
         match &profile.source {
+            Source::Transcript => {
+                self.transcript(analysis, &plan, profile.kind, staging.path(), &result).await?;
+            }
+            _ if profile.kind == "mkv" => {
+                self.matroska(analysis, profile, &plan, staging.path(), &mut ffmpeg).await?;
+            }
             Source::Audio(format) => {
-                self.fetch(analysis, format, &first).await?;
+                self.fetch(analysis, plan.audio_format().unwrap_or(format), &first).await?;
                 ffmpeg.args(["-map", "0:a:0", "-vn", "-map_metadata", "-1", "-map_chapters", "-1"]);
                 // Encode directly from the selected source. Keep its sample rate and channels.
                 match profile.kind {
@@ -396,9 +455,13 @@ impl Engines {
             ffmpeg.args(["-movflags", "+faststart"]);
         }
         processing.await;
-        run(ffmpeg.arg(&result)).await.map_err(|_| "encode")?;
-        self.verify(profile, &result).await?;
-        if browser {
+        if !matches!(profile.source, Source::Transcript) {
+            run(ffmpeg.arg(&result)).await.map_err(|_| "encode")?;
+            self.verify(profile, &plan, &result).await?;
+        }
+        if let Some(output) = output {
+            publish(&output, result, &analysis.filename, profile.kind).map(Output::Disk)
+        } else {
             let path = tempfile::NamedTempFile::new().map_err(|_| "disk")?.into_temp_path();
             std::fs::rename(result, &path).map_err(|_| "disk")?;
             Ok(Output::Browser(ReadyFile {
@@ -406,12 +469,10 @@ impl Engines {
                 name: format!("{}.{}", analysis.filename, profile.kind),
                 created: Instant::now(),
             }))
-        } else {
-            publish(&self.output, result, &analysis.filename, profile.kind).map(Output::Disk)
         }
     }
 
-    async fn verify(&self, profile: &Profile, path: &Path) -> MediaResult<()> {
+    async fn verify(&self, profile: &Profile, plan: &tracks::Plan<'_>, path: &Path) -> MediaResult<()> {
         #[derive(Deserialize)]
         struct Probe {
             streams: Vec<Stream>,
@@ -423,11 +484,16 @@ impl Engines {
         }
         #[derive(Deserialize)]
         struct Stream {
+            tags: Option<Tags>,
             codec_name: String,
             codec_type: String,
             bits_per_raw_sample: Option<String>,
             width: Option<u32>,
             height: Option<u32>,
+        }
+        #[derive(Deserialize)]
+        struct Tags {
+            language: Option<String>,
         }
         let probe: Probe = json(
             command(&self.ffprobe)
@@ -435,7 +501,7 @@ impl Engines {
                     "-v",
                     "error",
                     "-show_entries",
-                    "format=format_name:stream=codec_name,codec_type,width,height,bits_per_raw_sample",
+                    "format=format_name:stream=codec_name,codec_type,width,height,bits_per_raw_sample:stream_tags=language",
                     "-of",
                     "json",
                 ])
@@ -454,6 +520,12 @@ impl Engines {
             .find(|stream| stream.codec_type == "video");
         let expected_audio = if profile.silent { None } else { Some("aac") };
         let mkv = profile.kind == "mkv";
+        if mkv {
+            let streams = |kind: &str| probe.streams.iter().filter(|s| s.codec_type == kind)
+                .map(|s| (s.codec_name.clone(), s.tags.as_ref().and_then(|t| t.language.clone())))
+                .collect::<Vec<_>>();
+            if !plan.verify(&streams("audio"), &streams("subtitle")) { return Err("verify"); }
+        }
         let audio_matches = audio == expected_audio
             || (mkv && !profile.silent && audio == Some("opus"))
             || (matches!(profile.source, Source::Progressive(_)) && audio.is_none());

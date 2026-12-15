@@ -1,14 +1,20 @@
-//! Shared, on-demand settings window. No embedded browser or network resources.
+//! Shared, on-demand settings window. All UI resources are embedded.
 use super::{HOURS, LANGS, Preferences, label, signed, system_language};
 use eframe::egui::{self, *};
 use std::io::{self, Read};
+#[path = "mcp_clients_ui.rs"]
+mod mcp_ui;
+use mcp_ui::{Action, Setup};
+#[path = "update_ui.rs"]
+mod update_ui;
+use update_ui::Notice;
 
 const STARTUP_LABEL: &str = if cfg!(windows) { "loginWindows" } else { "login" };
 
 pub(super) fn logo() -> IconData {
     // The 256px resource is the PNG entry of the same ICO used by the installer.
     let bytes = include_bytes!("../packaging/olzi.ico");
-    let entry = bytes[6..].chunks_exact(16).take(usize::from(u16::from_le_bytes([bytes[4], bytes[5]])))
+    let entry = bytes[6..].as_chunks::<16>().0.iter().take(usize::from(u16::from_le_bytes([bytes[4], bytes[5]])))
         .find(|entry| entry[0] == 0 && entry[1] == 0).expect("256px toolbox icon");
     let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
     eframe::icon_data::from_png_bytes(&bytes[offset..]).expect("embedded toolbox icon")
@@ -102,22 +108,24 @@ fn flag(index: usize) -> IconData {
 
 struct WindowState {
     preview: bool,
+    notice: Notice,
+    setup: Option<Setup>,
     draft: Preferences,
     logo: TextureHandle,
     flags: Vec<TextureHandle>,
-    failed: bool,
+    failed: Option<&'static str>,
 }
 fn title(lang: usize) -> String {
     format!("olzi Media Helper · {}", label(lang, "settings"))
 }
 
-pub fn show(preview: bool, from_tray: bool) -> io::Result<()> {
-    let mut draft = Preferences::load(preview);
+pub fn show(preview: bool, from_tray: bool, setup: bool) -> io::Result<()> {
+    let mut draft = Preferences::load(preview)?;
     draft.updates.automatic &= signed(preview);
     let name = title(draft.language);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([520.0, 464.0])
+            .with_inner_size([520.0, 690.0])
             .with_min_inner_size([375.0, 350.0])
             .with_icon(logo())
             .with_active(true),
@@ -131,23 +139,36 @@ pub fn show(preview: bool, from_tray: bool) -> io::Result<()> {
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             ctx.set_theme(ThemePreference::System);
+            let (send, reply) = std::sync::mpsc::channel::<u8>();
             if from_tray {
                 let focus = ctx.clone();
                 std::thread::spawn(move || {
                     let mut input = io::stdin().lock();
                     let mut command = [0];
                     while input.read_exact(&mut command).is_ok() {
-                        if command == [b'F'] {
+                        if command == *b"F" {
                             focus.send_viewport_cmd(ViewportCommand::Minimized(false));
                             focus.send_viewport_cmd(ViewportCommand::Focus);
+                        } else {
+                            #[cfg(windows)]
+                            if command[0] == crate::update::STARTED {
+                                focus.send_viewport_cmd(ViewportCommand::Close);
+                                break;
+                            }
+                            let _ = send.send(command[0]);
+                            focus.request_repaint();
                         }
                     }
                 });
             }
+            let mut notice = Notice::new(draft.updates.beta, from_tray.then_some(reply));
+            notice.check(&ctx, preview, draft.updates.beta);
             Ok(Box::new(WindowState {
                 preview,
+                notice,
+                setup: (setup && draft.mcp).then(|| Setup::new(preview, false)),
                 draft,
-                failed: false,
+                failed: None,
                 logo: texture(&ctx, "logo", logo()),
                 flags: (0..LANGS.len())
                     .map(|i| {
@@ -273,6 +294,28 @@ fn releases_link(ui: &mut Ui, beta: bool, accent: Color32) {
 impl WindowState {
     fn body(&mut self, ui: &mut Ui) {
         let language = self.draft.language;
+        if let Some(setup) = &mut self.setup {
+            let action = setup.show(ui, language);
+            if !matches!(action, Action::Stay) {
+                ui.ctx().request_repaint();
+            }
+            match action {
+                Action::Save => {
+                    self.failed = self.draft.save(self.preview).err();
+                    if self.failed.is_some() {
+                        self.setup = None;
+                    } else if setup.pending() && self.draft.mcp {
+                        setup.install();
+                    } else {
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    }
+                }
+                Action::Back => self.setup = None,
+                Action::Close => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+                Action::Stay => {}
+            }
+            return;
+        }
         let tr = |key| label(language, key);
         let [_, field, text, muted, accent] = colors(ui.visuals().dark_mode);
         let signed = signed(self.preview);
@@ -292,6 +335,7 @@ impl WindowState {
                 );
             });
         });
+        self.notice.show(ui, self.preview, &self.draft);
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.set_min_height(31.0);
@@ -385,8 +429,50 @@ impl WindowState {
             });
         });
         ui.add_space(13.0);
-        if self.failed {
-            ui.colored_label(ui.visuals().error_fg_color, tr("failed"));
+        let was_enabled = self.draft.mcp;
+        switch(ui, &mut self.draft.mcp, tr("mcp"), tr("mcpHint"), true);
+        ui.horizontal_wrapped(|ui| {
+            let apps = ui.add_enabled(self.draft.mcp, Button::new(tr("mcpApps")));
+            let manual = ui.add_enabled(self.draft.mcp, Button::new(tr("manual")));
+            if self.draft.mcp && (!was_enabled || apps.clicked() || manual.clicked()) {
+                self.setup = Some(Setup::new(self.preview, manual.clicked()));
+                ui.ctx().request_repaint();
+            }
+        });
+        ui.add_space(10.0);
+        let folder = &mut self.draft.folder;
+        let description = ui.horizontal_wrapped(|ui| {
+            let description = ui.label(RichText::new(tr("folder")).size(14.0));
+            if ui.add_enabled(!folder.is_empty(), Link::new(tr("resetFolder"))).clicked() {
+                folder.clear();
+                self.failed = None;
+            }
+            description
+        }).inner;
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - 126.0;
+            let input = ui.add(TextEdit::singleline(folder)
+                .desired_width(w)
+                .margin(Margin::symmetric(5, 6))
+                .hint_text(tr("defaultFolder")))
+                .labelled_by(description.id);
+            if input.changed() {
+                self.failed = None;
+            }
+            if ui.add_sized([ui.available_width(), 30.0], Button::new(tr("browse"))).clicked() {
+                match super::platform::pick_folder(folder) {
+                    Ok(Some(path)) => {
+                        *folder = path;
+                        self.failed = None;
+                    }
+                    Ok(None) => {}
+                    Err(_) => self.failed = Some("pickerError"),
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if let Some(key) = self.failed {
+            ui.colored_label(ui.visuals().error_fg_color, tr(key));
         }
         ui.horizontal(|ui| {
             let compact = ui.available_width() < 420.0;
@@ -407,8 +493,8 @@ impl WindowState {
                     )
                     .clicked()
                 {
-                    self.failed = self.draft.save(self.preview).is_err();
-                    if !self.failed {
+                    self.failed = self.draft.save(self.preview).err();
+                    if self.failed.is_none() {
                         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                     }
                 }
@@ -432,6 +518,7 @@ impl eframe::App for WindowState {
             .frame(Frame::new().fill(bg).inner_margin(22))
             .show(ui, |ui| {
                 ScrollArea::vertical()
+                    .id_salt(("settings", self.setup.is_some()))
                     .auto_shrink([false, true])
                     .show(ui, |ui| self.body(ui));
             });
@@ -452,10 +539,12 @@ mod tests {
         let ctx = Context::default();
         for theme in [Theme::Light, Theme::Dark] {
             ctx.set_theme(theme);
-            for language in 0..LANGS.len() {
+            for (language, code) in LANGS.iter().enumerate() {
                 let draft = Preferences {
                     language,
                     login: false,
+                    mcp: theme == Theme::Dark,
+                    folder: if theme == Theme::Dark { "folder".repeat(40) } else { String::new() },
                     updates: super::super::Updates {
                         automatic: false,
                         beta: theme == Theme::Dark,
@@ -464,14 +553,16 @@ mod tests {
                 };
                 let mut state = WindowState {
                     preview: true,
-                    draft,
-                    failed: false,
+                    notice: Notice::new(draft.updates.beta, None),
+                    setup: None,
+                    draft: draft.clone(),
+                    failed: None,
                     logo: texture(&ctx, "logo", logo()),
                     flags: (0..LANGS.len())
                         .map(|i| texture(&ctx, LANGS[i], flag(i)))
                         .collect(),
                 };
-                let screen = Rect::from_min_size(Pos2::ZERO, vec2(520., 464.));
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(520., 690.));
                 let mut input = RawInput {
                     screen_rect: Some(screen),
                     ..Default::default()
@@ -491,12 +582,12 @@ mod tests {
                                 assert!(
                                     ui.min_rect().right() <= screen.right(),
                                     "overflow: {}",
-                                    LANGS[language]
+                                    code
                                 );
                                 assert!(
                                     ui.min_rect().bottom() <= screen.bottom() - 22.0,
                                     "height: {}",
-                                    LANGS[language]
+                                    code
                                 );
                             });
                     },
@@ -511,9 +602,11 @@ mod tests {
                     (label(language, "update"), A::LEFT_CENTER, pos2(22., 210.)),
                     (label(language, "channel"), A::LEFT_CENTER, pos2(22., 288.)),
                     (label(language, "frequency"), A::LEFT_CENTER, pos2(22., 359.)),
-                    ("GitHub", A::LEFT_CENTER, pos2(22., 411.)),
-                    (label(language, "cancel"), A::CENTER_CENTER, pos2(310., 411.)),
-                    (label(language, "save"), A::CENTER_CENTER, pos2(438., 411.)),
+                    (label(language, "mcp"), A::LEFT_CENTER, pos2(22., 401.)),
+                    (label(language, "folder"), A::LEFT_CENTER, pos2(22., 518.)),
+                    ("GitHub", A::LEFT_CENTER, pos2(22., 595.)),
+                    (label(language, "cancel"), A::CENTER_CENTER, pos2(310., 595.)),
+                    (label(language, "save"), A::CENTER_CENTER, pos2(438., 595.)),
                 ] {
                     let bounds = output
                         .shapes
@@ -525,6 +618,11 @@ mod tests {
                             _ => None,
                         })
                         .unwrap_or_else(|| panic!("missing {caption}"));
+                    let expected = if caption == "olzi Media Helper" {
+                        expected
+                    } else {
+                        expected + vec2(0., 36.)
+                    };
                     let actual = anchor.pos_in_rect(&bounds);
                     assert!(
                         actual.distance(expected) < 2.0,

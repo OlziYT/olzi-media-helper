@@ -5,7 +5,7 @@ const locales = {
 }
 const fields = [
   'settings', 'setupHint', 'login', 'loginHint', 'update', 'updateHint',
-  'unavailable', 'channel', 'stable', 'beta', 'stableHint', 'betaHint',
+  'unavailable', 'channel', 'stable', 'beta', 'stableHint', 'betaHint', 'mcp', 'mcpHint', 'updateMcp',
 ]
 
 export function setupStrings(labels) {

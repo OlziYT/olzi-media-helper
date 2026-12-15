@@ -32,6 +32,13 @@ pub fn language(preview: bool) -> usize {
         .unwrap_or(0)
 }
 
+pub fn mcp_enabled(preview: bool) -> bool {
+    current_user()
+        .open_subkey(path(preview))
+        .and_then(|k| k.get_value::<u32, _>("McpEnabled"))
+        .is_ok_and(|value| value == 1)
+}
+
 pub fn updates(preview: bool) -> Updates {
     let key = current_user().open_subkey(path(preview)).ok();
     let read = |key_name: &str| key.as_ref()?.get_value::<u32, _>(key_name).ok();
@@ -68,7 +75,63 @@ pub(super) fn login_enabled(preview: bool) -> bool {
         .is_ok_and(|v| v == command)
 }
 
-pub(super) fn save(preview: bool, lang: usize, login: bool, policy: Updates) -> io::Result<()> {
+pub(super) fn folder(preview: bool) -> io::Result<String> {
+    match current_user()
+        .open_subkey(path(preview))
+        .and_then(|k| k.get_value("DownloadFolder"))
+    {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        other => other,
+    }
+}
+
+pub(super) fn pick_folder(initial: &str) -> io::Result<Option<String>> {
+    use windows::Win32::{
+        Foundation::ERROR_CANCELLED,
+        System::Com::*,
+        UI::{Input::KeyboardAndMouse::GetActiveWindow, Shell::*},
+    };
+    use windows::core::HSTRING;
+    fn choose(initial: &str) -> windows::core::Result<Option<String>> {
+        // All COM objects are released before the apartment is uninitialized.
+        unsafe {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(
+                dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT,
+            )?;
+            if let Ok(path) = super::folder_path(initial)
+                && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                    &HSTRING::from(path.as_os_str()),
+                    None,
+                )
+            {
+                let _ = dialog.SetFolder(&item);
+            }
+            if let Err(e) = dialog.Show(Some(GetActiveWindow())) {
+                if e.code() == ERROR_CANCELLED.to_hresult() {
+                    return Ok(None);
+                }
+                return Err(e);
+            }
+            let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let result = name.to_string();
+            CoTaskMemFree(Some(name.0.cast()));
+            Ok(Some(result?))
+        }
+    }
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+            .ok()
+            .map_err(io::Error::other)?;
+        let result = choose(initial);
+        CoUninitialize();
+        result.map_err(io::Error::other)
+    }
+}
+
+pub(super) fn save(preview: bool, prefs: &super::Preferences) -> io::Result<()> {
+    let (lang, login, policy, mcp) = (prefs.language, prefs.login, prefs.updates, prefs.mcp);
     let (key, _) = current_user().create_subkey(path(preview))?;
     key.set_value("Language", &LANGS[lang])?;
     if login != login_enabled(preview) {
@@ -85,6 +148,8 @@ pub(super) fn save(preview: bool, lang: usize, login: bool, policy: Updates) -> 
         key.set_value("CheckHours", &policy.hours)?;
         key.set_value("AutoUpdate", &u32::from(policy.automatic))?;
     }
+    key.set_value("DownloadFolder", &prefs.folder)?;
+    key.set_value("McpEnabled", &u32::from(mcp))?;
     Ok(())
 }
 

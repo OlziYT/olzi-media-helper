@@ -1,0 +1,6 @@
+{
+  "codex": { "path": ".codex/config.toml", "key": "mcp_servers" },
+  "claude": { "path": ".claude.json", "key": "mcpServers" },
+  "cursor": { "path": ".cursor/mcp.json", "key": "mcpServers" },
+  "copilot": { "path": ".copilot/mcp-config.json", "key": "mcpServers" }
+}

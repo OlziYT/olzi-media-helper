@@ -34,6 +34,17 @@ fn verify(path: &Path, expected: &str) -> Result<()> {
     Ok(())
 }
 
+// A legacy preview can keep an old stdio process alive. Reuse its engines
+// only if all four files match this release's pinned executable digests.
+pub fn same_engines(base: &Path) -> bool {
+    let Ok(lock) = serde_json::from_str::<Lock>(include_str!("../runtime-lock.json")) else {
+        return false;
+    };
+    lock.digests.len() == 4 && lock.digests.iter().all(|(name, digest)| {
+        verify(&base.join("engines").join(name), digest).is_ok()
+    })
+}
+
 pub fn prepare() -> Result<()> {
     let lock: Lock = serde_json::from_str(include_str!("../runtime-lock.json"))?;
     let exe = std::env::current_exe()?;

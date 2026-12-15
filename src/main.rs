@@ -1,9 +1,13 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod activity;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod engine_setup;
+#[cfg(windows)]
+mod install;
 #[cfg(unix)]
 mod unix_setup;
 #[cfg(target_os = "linux")]
@@ -11,6 +15,8 @@ mod linux_tray;
 #[cfg(target_os = "macos")]
 mod mac_tray;
 mod media;
+mod mcp;
+mod releases;
 mod settings;
 mod source;
 mod transfer;
@@ -56,6 +62,8 @@ struct App {
 struct Work {
     streams: Arc<()>,
     last_activity: Option<std::time::Instant>,
+    #[cfg(windows)]
+    last_page: Option<std::time::Instant>,
     stopping: bool,
     settings_open: bool,
     analysis: Option<media::Analysis>,
@@ -75,7 +83,22 @@ impl Work {
 
     #[cfg(any(windows, test))]
     fn can_update(&self) -> bool {
-        self.can_exit() && self.file.is_none() && self.analysis.is_none() && !self.stopping
+        // The visible download page discovers the helper every 30 seconds.
+        // Leave headroom for scheduling delays and gaps between queued items.
+        #[cfg(windows)]
+        if self.last_page.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return false;
+        }
+        // A scheduled restart must also preserve the user's current selection.
+        !self.settings_open && self.analysis.is_none() && self.idle_for_update()
+    }
+
+    #[cfg(any(windows, test))]
+    fn idle_for_update(&self) -> bool {
+        !self.stopping
+            && !self.status.busy()
+            && Arc::strong_count(&self.streams) == 1
+            && self.file.is_none()
     }
 }
 
@@ -200,10 +223,15 @@ async fn pair(
 }
 
 async fn info(State(app): State<Shared>) -> Json<serde_json::Value> {
+    #[cfg(windows)]
+    if app.resident {
+        app.work.lock().await.last_page = Some(std::time::Instant::now());
+    }
     Json(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "protocol": 2, "desktop": app.resident,
         "platforms": source::PLATFORMS,
         "audioFormats": media::AUDIO_FORMATS,
+        "tracks": true,
         "videoFormats": ["mp4", "mkv"]
     }))
 }
@@ -230,9 +258,11 @@ async fn reconnect(
     Ok(Json(serde_json::json!({ "token": token })))
 }
 
-async fn quit(State(app): State<Shared>) -> StatusCode {
+async fn quit(State(app): State<Shared>, headers: HeaderMap) -> StatusCode {
     let mut work = app.work.lock().await;
-    if !work.can_exit() {
+    // Setup must also preserve a file that became ready between status and quit.
+    if !work.can_exit() || (headers.contains_key("x-olzi-install")
+        && (work.file.is_some() || (work.analysis.is_some() && matches!(work.status, JobStatus::Idle)))) {
         return StatusCode::CONFLICT;
     }
     work.stopping = true;
@@ -290,6 +320,8 @@ struct InspectRequest {
     preview: bool,
     #[serde(default)]
     matroska: bool,
+    #[serde(default)]
+    tracks: bool,
 }
 
 #[derive(Serialize)]
@@ -298,7 +330,10 @@ enum Inspection {
     Legacy(Vec<media::Profile>),
     Detailed {
         profiles: Vec<media::Profile>,
-        preview: media::Preview,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<media::Preview>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tracks: Option<media::Tracks>,
     },
 }
 
@@ -323,7 +358,7 @@ async fn inspect(
     tokio::spawn(async move {
         let result = tokio::select! {
             _ = cancelled => Err("cancelled"),
-            result = tokio::time::timeout(Duration::from_secs(90), app.engines.inspect(url, data.preview, data.matroska)) => {
+            result = tokio::time::timeout(Duration::from_secs(90), app.engines.inspect(url, data.preview, data.matroska, data.tracks)) => {
                 result.unwrap_or(Err("timeout"))
             }
         };
@@ -334,10 +369,12 @@ async fn inspect(
         match result {
             Ok((analysis, preview)) => {
                 let profiles = analysis.profiles.clone();
+                let tracks = data.tracks.then(|| analysis.tracks.clone());
                 work.analysis = Some(analysis);
-                Ok(Json(match preview {
-                    Some(preview) => Inspection::Detailed { profiles, preview },
-                    None => Inspection::Legacy(profiles),
+                Ok(Json(if preview.is_some() || tracks.is_some() {
+                    Inspection::Detailed { profiles, preview, tracks }
+                } else {
+                    Inspection::Legacy(profiles)
                 }))
             }
             Err(code) => Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, code)),
@@ -352,6 +389,8 @@ struct DownloadRequest {
     profile: String,
     #[serde(default)]
     browser: bool,
+    #[serde(default)]
+    tracks: media::Selection,
 }
 
 async fn download(
@@ -380,7 +419,7 @@ async fn download(
     tokio::spawn(async move {
         let result = tokio::select! {
             _ = cancelled => Err("cancelled"),
-            result = tokio::time::timeout(Duration::from_secs(45 * 60), app.engines.download(&analysis, &profile, data.browser, async {
+            result = tokio::time::timeout(Duration::from_secs(45 * 60), app.engines.download(&analysis, &profile, &data.tracks, data.browser, async {
                 app.work.lock().await.status = JobStatus::Processing;
             })) => result.unwrap_or(Err("timeout")),
         };
@@ -459,6 +498,14 @@ fn default_download_dir() -> Option<PathBuf> {
 // Downloads and encoding happen in separate processes, not on runtime workers.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first = std::env::args_os().nth(1).unwrap_or_else(|| "--desktop".into());
+    #[cfg(windows)]
+    if install::replacing() {
+        // Do not reopen an old binary between the final check and replacement.
+        return Err("Installation in progress".into());
+    }
+    if first == "--mcp" || first == "--mcp-preview" {
+        return mcp::serve(first == "--mcp-preview");
+    }
     #[cfg(unix)]
     if first == "--prepare-engines" {
         println!("{}", unix_setup::prepare()?.display());
@@ -467,6 +514,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     if first == "--prepare-engines" {
         return engine_setup::prepare();
+    }
+    #[cfg(windows)]
+    if first == "--prepare-install" {
+        let mut args = std::env::args_os().skip(2);
+        let target = args.next().ok_or("Missing installation path")?;
+        let preview = match args.next().as_deref().and_then(|v| v.to_str()) {
+            Some("--background-preview") => true,
+            Some("--background") => false,
+            _ => return Err("Missing installation channel".into()),
+        };
+        std::process::exit(install::prepare(target.as_ref(), preview));
     }
     // The packager must ask the actual binary, not infer capability from its environment.
     #[cfg(windows)]
@@ -481,6 +539,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::env::args_os()
                 .nth(2)
                 .is_some_and(|a| a == "--from-tray"),
+            std::env::args_os().nth(2).is_some_and(|a| a == "--mcp-setup"),
         )?;
         return Ok(());
     }
@@ -534,12 +593,13 @@ async fn serve(
         (DEV_ORIGIN, PathBuf::from(first))
     };
     let output = if desktop {
-        None
+        media::Destination::Desktop { preview }
     } else {
-        args.next().map(PathBuf::from)
-    }
-    .or_else(default_download_dir)
-    .ok_or("Download directory unavailable")?;
+        let path = args.next().map(PathBuf::from)
+            .or_else(default_download_dir)
+            .ok_or("Download directory unavailable")?;
+        media::Destination::Fixed(path.canonicalize()?)
+    };
     let origin = HeaderValue::from_static(page_origin);
     let listener = match tokio::net::TcpListener::bind(HOST).await {
         Ok(listener) => listener,

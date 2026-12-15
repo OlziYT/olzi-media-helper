@@ -1,3 +1,5 @@
+#[path = "mcp_clients.rs"]
+mod clients;
 #[cfg(windows)]
 #[path = "settings_windows.rs"]
 mod platform;
@@ -7,11 +9,12 @@ mod platform;
 #[path = "settings_ui.rs"]
 mod ui;
 
-pub use platform::language;
 #[cfg(windows)]
 pub use platform::{due, record_check, updates};
+pub use platform::{language, mcp_enabled};
 use std::{
     io::{self, Write},
+    path::{Path, PathBuf},
     process::{ChildStdin, Command, Stdio},
     sync::{Mutex, OnceLock},
 };
@@ -68,33 +71,66 @@ fn signed(preview: bool) -> bool {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+fn folder_path(folder: &str) -> io::Result<PathBuf> {
+    if folder.is_empty() {
+        return crate::default_download_dir().ok_or_else(|| io::Error::other("Missing Downloads"));
+    }
+    if !Path::new(folder).is_absolute() || folder.chars().any(char::is_control) {
+        return Err(io::Error::other("Invalid download folder"));
+    }
+    Ok(PathBuf::from(folder))
+}
+
+pub fn download_dir(preview: bool) -> io::Result<PathBuf> {
+    folder_path(&platform::folder(preview)?)
+}
+
+fn validate_folder(folder: &str) -> io::Result<()> {
+    if !folder.is_empty() {
+        let path = folder_path(folder)?;
+        tempfile::Builder::new()
+            .prefix(".olzi-media-")
+            .tempdir_in(path)?
+            .close()?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct Preferences {
     language: usize,
     login: bool,
+    mcp: bool,
+    folder: String,
     updates: Updates,
 }
 impl Preferences {
-    fn load(preview: bool) -> Self {
-        Self {
+    fn load(preview: bool) -> io::Result<Self> {
+        Ok(Self {
             language: language(preview),
             login: platform::login_enabled(preview),
+            mcp: mcp_enabled(preview),
+            folder: platform::folder(preview)?,
             updates: platform::updates(preview),
-        }
+        })
     }
-    fn save(self, preview: bool) -> io::Result<()> {
+    fn save(&self, preview: bool) -> Result<(), &'static str> {
         if self.language >= LANGS.len()
             || !HOURS.contains(&self.updates.hours)
             || (self.updates.automatic && !signed(preview))
         {
-            return Err(io::Error::other("Unsupported preferences"));
+            return Err("failed");
         }
-        platform::save(preview, self.language, self.login, self.updates)
+        // An unplugged drive must not prevent disabling MCP.
+        if self.folder != platform::folder(preview).map_err(|_| "failed")? {
+            validate_folder(&self.folder).map_err(|_| "folderError")?;
+        }
+        platform::save(preview, self).map_err(|_| "failed")
     }
 }
 
 // OpenGL, fonts and the window event loop live only in the short-lived child.
-// The pipe accepts a focus request only. No settings endpoint is exposed on HTTP.
+// The private pipes carry focus and update messages. No HTTP settings endpoint.
 pub fn focus() {
     if let Ok(mut window) = WINDOW.try_lock()
         && let Some(input) = window.as_mut()
@@ -123,15 +159,23 @@ pub fn open(app: &crate::Shared, finished: impl FnOnce() + Send + 'static) {
                 "--settings"
             };
             let child = std::env::current_exe().and_then(|exe| {
-                Command::new(exe)
-                    .args([flag, "--from-tray"])
+                let mut cmd = Command::new(exe);
+                #[cfg(windows)]
+                cmd.stdout(Stdio::piped());
+                cmd.args([flag, "--from-tray"])
                     .stdin(Stdio::piped())
                     .spawn()
             });
             let shown = child.and_then(|mut process| {
                 *WINDOW.lock().unwrap() = process.stdin.take();
+                #[cfg(windows)]
+                let updating = handle_requests(&app, &mut process);
                 let status = process.wait();
                 *WINDOW.lock().unwrap() = None;
+                #[cfg(windows)]
+                if updating {
+                    app.stop.notify_one();
+                }
                 status
             });
             app.work.blocking_lock().settings_open = false;
@@ -145,6 +189,28 @@ pub fn open(app: &crate::Shared, finished: impl FnOnce() + Send + 'static) {
     }
 }
 
+#[cfg(windows)]
+fn handle_requests(app: &crate::Shared, process: &mut std::process::Child) -> bool {
+    use std::io::{BufRead, BufReader, Read};
+    let Some(output) = process.stdout.take() else {
+        return false;
+    };
+    let mut lines = BufReader::new(output).take(4096).lines();
+    while let Some(Ok(line)) = lines.next() {
+        let Some(version) = line.strip_prefix("UPDATE ") else {
+            continue;
+        };
+        let result = crate::update::manual(app, version, || matches!(process.try_wait(), Ok(None)));
+        if let Some(input) = WINDOW.lock().unwrap().as_mut() {
+            let _ = input.write_all(&[result]);
+        }
+        if result == crate::update::STARTED {
+            return true;
+        }
+    }
+    false
+}
+
 pub use ui::show;
 #[cfg(not(windows))]
 pub fn icon() -> eframe::egui::IconData {
@@ -154,6 +220,21 @@ pub fn icon() -> eframe::egui::IconData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_must_be_absolute_and_writable_and_can_be_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("Vidéos et audio");
+        let path = target.to_str().unwrap();
+        assert!(validate_folder("relative").is_err());
+        assert!(validate_folder(path).is_err());
+        std::fs::create_dir(&target).unwrap();
+        validate_folder(path).unwrap();
+        assert_eq!(folder_path(path).unwrap(), target);
+        assert_eq!(target.read_dir().unwrap().count(), 0);
+        let file = tempfile::NamedTempFile::new_in(&target).unwrap();
+        assert!(validate_folder(file.path().to_str().unwrap()).is_err());
+        assert_eq!(folder_path("").ok(), crate::default_download_dir());
+    }
     #[test]
     fn regional_variants_follow_supported_languages() {
         for (locale, index) in [
@@ -176,6 +257,8 @@ mod tests {
         let data = Preferences {
             language: 0,
             login: false,
+            mcp: false,
+            folder: String::new(),
             updates: Updates {
                 automatic: true,
                 beta: true,
@@ -188,9 +271,26 @@ mod tests {
     fn settings_guard_prevents_exit_and_update() {
         let mut work = crate::Work::default();
         assert!(work.can_update());
+        #[cfg(windows)]
+        {
+            use std::time::{Duration, Instant};
+            work.last_page = Some(Instant::now());
+            assert!(!work.can_update());
+            work.last_page = Some(Instant::now() - Duration::from_secs(61));
+            assert!(work.can_update());
+        }
         work.settings_open = true;
         assert!(!work.can_exit());
         assert!(!work.can_update());
+        assert!(work.idle_for_update());
+        let stream = work.streams.clone();
+        assert!(!work.idle_for_update());
+        drop(stream);
+        work.status = crate::JobStatus::Downloading;
+        assert!(!work.idle_for_update());
+        work.status = crate::JobStatus::Idle;
+        work.stopping = true;
+        assert!(!work.idle_for_update());
     }
     #[test]
     fn settings_follow_the_system_display_language() {
