@@ -8,7 +8,7 @@ use serde_json::json;
 use std::time::Duration;
 use tokio::time::timeout;
 
-const URL: &str = "Canonical public HTTPS video URL. YouTube https://www.youtube.com/watch?v=VIDEO_ID, Instagram https://www.instagram.com/reel/ID/, TikTok https://www.tiktok.com/@USER/video/ID, X https://x.com/i/status/ID or Vimeo https://vimeo.com/ID.";
+const URL: &str = "Canonical public HTTPS video URL. YouTube https://www.youtube.com/watch?v=VIDEO_ID, Instagram https://www.instagram.com/reel/ID/ or https://www.instagram.com/p/ID/, TikTok https://www.tiktok.com/@USER/video/ID, X https://x.com/i/status/ID or Vimeo https://vimeo.com/ID.";
 const FORMATS: [&str; 7] = ["mp4", "mkv", "mp3", "wav", "flac", "txt", "srt"];
 
 pub(super) static TOOLS: [Tool; 2] = [

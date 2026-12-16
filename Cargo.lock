@@ -2512,7 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "olzi-media-helper"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "arboard",
  "axum",
@@ -2525,6 +2525,7 @@ dependencies = [
  "hex",
  "hmac",
  "ksni",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2",
@@ -2534,6 +2535,7 @@ dependencies = [
  "toml_edit",
  "tower-http",
  "tray-icon",
+ "unicode-segmentation",
  "ureq",
  "url",
  "windows",

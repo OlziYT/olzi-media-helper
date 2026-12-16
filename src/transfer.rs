@@ -3,9 +3,10 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, State},
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 
@@ -23,13 +24,26 @@ pub async fn ticket(State(app): State<Shared>) -> ApiResult<serde_json::Value> {
     {
         return Err(ApiError(StatusCode::GONE, "analysisExpired"));
     }
+    let JobStatus::Ready { file_id, .. } = &work.status else {
+        return Err(ApiError(StatusCode::GONE, "analysisExpired"));
+    };
+    let file_id = file_id.clone();
     let mut random = [0; 32];
     getrandom::fill(&mut random)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "engine"))?;
     let key = hex::encode(random);
     work.ticket = Some((key.clone(), Instant::now()));
     work.last_activity = Some(Instant::now());
-    Ok(Json(serde_json::json!({ "ticket": key })))
+    Ok(Json(serde_json::json!({ "ticket": key, "fileId": file_id })))
+}
+
+fn attachment(name: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
+    // WebKit can use only the quoted UTF-8 bytes. Also provide the RFC 6266
+    // extended parameter for clients that support it.
+    let fallback = name.replace(|c: char| c.is_control() || matches!(c, '"' | '\\'), "_");
+    let encoded = utf8_percent_encode(name, NON_ALPHANUMERIC);
+    let value = format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}");
+    HeaderValue::from_bytes(value.as_bytes())
 }
 
 pub async fn stream(State(app): State<Shared>, Path(key): Path<String>) -> Response {
@@ -57,7 +71,9 @@ pub async fn stream(State(app): State<Shared>, Path(key): Path<String>) -> Respo
     let Ok(meta) = input.metadata().await else {
         return StatusCode::GONE.into_response();
     };
-    let disposition = format!("attachment; filename=\"{}\"", file.name);
+    let Ok(disposition) = attachment(&file.name) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
     // Keep the TempPath alive during the transfer, even if a new analysis starts.
     let chunks = futures_util::stream::try_unfold(
         (input, file, stream),
@@ -70,10 +86,10 @@ pub async fn stream(State(app): State<Shared>, Path(key): Path<String>) -> Respo
     );
     (
         [
-            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream")),
             (header::CONTENT_DISPOSITION, disposition),
-            (header::CONTENT_LENGTH, meta.len().to_string()),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::CONTENT_LENGTH, HeaderValue::from(meta.len())),
+            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
         ],
         Body::from_stream(chunks),
     )
@@ -117,6 +133,18 @@ pub async fn expire(app: &Shared, limit: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_round_trips_unicode_without_header_escapes() {
+        let name = "L'été à 東京 🎬 100% + %20.mp4";
+        let header = attachment(name).unwrap();
+        let value = std::str::from_utf8(header.as_bytes()).unwrap();
+        let (fallback, utf8) = value.split_once("; filename*=UTF-8''").unwrap();
+        assert_eq!(fallback, format!("attachment; filename=\"{name}\""));
+        assert_eq!(percent_encoding::percent_decode_str(utf8).decode_utf8().unwrap(), name);
+        let header = attachment("a\"\r\nb.mp4").unwrap();
+        assert!(!std::str::from_utf8(header.as_bytes()).unwrap().contains(['\r', '\n']));
+    }
 
     #[test]
     fn idle_limit_counts_from_last_job_and_preserves_active_work() {
