@@ -112,6 +112,8 @@ enum JobStatus {
     Processing,
     Ready {
         name: String,
+        #[serde(rename = "fileId")]
+        file_id: String,
     },
     Done {
         name: String,
@@ -428,11 +430,15 @@ async fn download(
         work.cancel = None;
         work.status = match result {
             Ok(media::Output::Disk(name)) => JobStatus::Done { name },
-            Ok(media::Output::Browser(file)) => {
-                let name = file.name.clone();
-                work.file = Some(Arc::new(file));
-                JobStatus::Ready { name }
-            }
+            // Different videos can have the same title, even in two open tabs.
+            Ok(media::Output::Browser(file)) => match getrandom::u64() {
+                Ok(id) => {
+                    let name = file.name.clone();
+                    work.file = Some(Arc::new(file));
+                    JobStatus::Ready { name, file_id: format!("{id:016x}") }
+                }
+                Err(_) => JobStatus::Failed { code: "engine" },
+            },
             Err("cancelled") => JobStatus::Cancelled,
             Err(code) => JobStatus::Failed { code },
         };

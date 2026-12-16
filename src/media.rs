@@ -9,6 +9,7 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[path = "tracks.rs"]
 mod tracks;
@@ -117,6 +118,7 @@ struct Metadata {
     formats: Option<Vec<Format>>,
     live_status: Option<String>,
     title: Option<String>,
+    description: Option<String>,
     uploader: Option<String>,
     duration: Option<f64>,
 }
@@ -133,6 +135,61 @@ fn caption(text: Option<String>, max: usize) -> Option<String> {
     text.map(|s| s.chars().take(max).collect::<String>())
         .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|s| !s.is_empty())
+}
+
+fn media_title(platform: &str, title: Option<String>, description: Option<String>) -> Option<String> {
+    // Instagram often supplies the same generated title for every reel by a creator.
+    if platform == "Instagram"
+        && title.as_deref().is_none_or(|s| {
+            let s = s.trim();
+            s.is_empty()
+                || ["Video by ", "Reel by ", "Post by "]
+                    .iter()
+                    .any(|prefix| s.starts_with(prefix))
+        })
+        && let Some(line) = description.as_deref().and_then(|text| {
+            text.lines().map(str::trim).find(|line| !line.is_empty())
+        })
+    {
+        return Some(line.to_owned());
+    }
+    title
+}
+
+// Only the final export uses the title. Engine paths and the extension stay under
+// our control, even when the extractor returns a path or a Windows device name.
+fn filename_stem(title: Option<&str>, platform: &str, id: &str) -> String {
+    let clean = title.unwrap_or_default().replace(
+        |c: char| {
+            c.is_control()
+                || r#"<>:"/\|?*"#.contains(c)
+                || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        },
+        " ",
+    );
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = clean.trim_matches([' ', '.']);
+    // Leave room for the extension and duplicate suffix without splitting emoji.
+    let mut stem = String::new();
+    for cluster in clean.graphemes(true) {
+        if stem.len() + cluster.len() > 180 {
+            break;
+        }
+        stem.push_str(cluster);
+    }
+    let stem = stem.trim_end_matches([' ', '.']);
+    if stem.is_empty() {
+        return format!("{platform}-{id}");
+    }
+    let base = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device = base.strip_prefix("COM").or_else(|| base.strip_prefix("LPT"));
+    if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || device.is_some_and(|s| matches!(s.as_bytes(), [b'1'..=b'9']) || matches!(s, "¹" | "²" | "³"))
+    {
+        return format!("_{stem}");
+    }
+    stem.to_owned()
 }
 
 fn image_data(bytes: &[u8]) -> Option<String> {
@@ -289,9 +346,11 @@ impl Engines {
         if profiles.is_empty() {
             return Err("noFormats");
         }
+        let title = media_title(source.platform, metadata.title, metadata.description);
+        let filename = filename_stem(title.as_deref(), source.platform, &id);
         let preview = if preview {
             Some(Preview {
-                title: caption(metadata.title, 180),
+                title: caption(title, 180),
                 uploader: caption(metadata.uploader, 80),
                 duration: metadata.duration
                     .filter(|n| *n > 0.0 && *n < 864000.0)
@@ -306,7 +365,7 @@ impl Engines {
         };
         let analysis = Analysis {
             info: info.into(),
-            filename: format!("{}-{id}", source.platform),
+            filename,
             profiles,
             tracks,
             created: Instant::now(),
@@ -659,7 +718,7 @@ fn profiles(formats: &[Format], platform: &str, matroska: bool) -> Vec<Profile> 
     result
 }
 
-fn publish(output: &Path, result: PathBuf, id: &str, extension: &str) -> MediaResult<String> {
+fn publish(output: &Path, result: PathBuf, stem: &str, extension: &str) -> MediaResult<String> {
     let mut temporary = tempfile::TempPath::try_from_path(result).map_err(|_| "disk")?;
     for index in 0..100 {
         let suffix = if index == 0 {
@@ -667,7 +726,7 @@ fn publish(output: &Path, result: PathBuf, id: &str, extension: &str) -> MediaRe
         } else {
             format!(" ({index})")
         };
-        let name = format!("{id}{suffix}.{extension}");
+        let name = format!("{stem}{suffix}.{extension}");
         match temporary.persist_noclobber(output.join(&name)) {
             Ok(()) => return Ok(name),
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {

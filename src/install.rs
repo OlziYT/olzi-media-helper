@@ -276,6 +276,7 @@ mod tests {
             let mut work = app.work.lock().await;
             work.status = JobStatus::Ready {
                 name: "test.mp3".into(),
+                file_id: "fixture".into(),
             };
             work.file = Some(Arc::new(media::ReadyFile {
                 path: tempfile::NamedTempFile::new_in(&dir)
