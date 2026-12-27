@@ -50,6 +50,8 @@ const notices = []
 const credits = ['# Rust dependencies', '', 'Each unmodified dependency has its own terms. Source downloads are linked below.', '']
 for (const pkg of metadata.packages) {
   if (pkg.id === root.id) continue
+  // The local re-export shares the app license. Its upstream crates are listed separately.
+  if (pkg.source === null && pkg.manifest_path === resolve('compat/accesskit_unix/Cargo.toml')) continue
   if (pkg.source !== 'registry+https://github.com/rust-lang/crates.io-index') throw new Error('Unexpected crate source')
   const dir = dirname(pkg.manifest_path)
   const files = (await readdir(dir, { withFileTypes: true }))

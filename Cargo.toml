@@ -28,7 +28,12 @@ unicode-segmentation = "1"
 url = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = "0.3.6"
+ksni = "0.4"
+
+# Remove when accesskit_winit supports an upstream Unix adapter on zbus >= 6.9
+# (RUSTSEC-2026-0724). Keep screen reader support enabled in the meantime.
+[patch.crates-io]
+accesskit_unix = { path = "compat/accesskit_unix" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tray-icon = { version = "0.28.0", default-features = false }

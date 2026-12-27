@@ -33,7 +33,7 @@ impl ksni::Tray for Tray {
             data,
         }]
     }
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         self.preferences();
     }
     // Rebuild labels when the desktop opens the menu after a language change.
@@ -46,13 +46,13 @@ impl ksni::Tray for Tray {
         vec![
             StandardItem {
                 label: label("settings"),
-                activate: Box::new(|this: &mut Self| this.preferences()),
+                activate: Box::new(|this: &mut Self, _| this.preferences()),
                 ..Default::default()
             }
             .into(),
             StandardItem {
                 label: label("open"),
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _| {
                     let _ = crate::open_browser(&this.url);
                 }),
                 ..Default::default()
@@ -62,7 +62,7 @@ impl ksni::Tray for Tray {
             StandardItem {
                 label: label("quit"),
                 enabled: can_exit,
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _| {
                     let app = this.app.clone();
                     tokio::spawn(async move {
                         let _ = crate::quit(axum::extract::State(app), Default::default()).await;
