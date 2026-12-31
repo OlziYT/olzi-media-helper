@@ -60,6 +60,9 @@ jobs:
       - name: Require a native runner with a matching engine bundle
         run: node -e "const t = process.platform + '-' + process.arch; console.log(t); if (!Object.hasOwn(require('./runtime-lock.json').targets,t)) process.exit(1)"
       - run: rustc --version
+      - name: Test RustSec patch safeguards
+        if: runner.os == 'Linux'
+        run: python3 -B .github/rustsec_test.py
       - run: cargo test --locked --release
       - run: node --test audit.test.mjs
       - run: cargo build --release --locked

@@ -7,6 +7,7 @@ on:
       - runtime-lock.json
       - packaging/mcp-clients.json
       - check-mcp-clients.py
+      - .github/rustsec*
       - .github/workflows/engines.yml
   schedule:
     - cron: '17 6 * * *'
@@ -16,8 +17,16 @@ permissions:
   contents: read
 
 jobs:
-  monitor:
-    name: Check Rust dependencies and media engines
+  rustsec:
+    name: Audit Rust dependencies and prepare security patches
+    if: github.repository == 'OlziYT/olzi-media-helper' && github.ref == 'refs/heads/main'
+    concurrency: rustsec-main
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      pr: ${{ steps.patch.outputs.pr }}
+      sha: ${{ steps.patch.outputs.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -34,8 +43,42 @@ jobs:
             "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$tool.tgz" -o "$tool.tgz"
           echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  $tool.tgz" | sha256sum --check
           tar -xzf "$tool.tgz" "$tool/cargo-audit"
-          "./$tool/cargo-audit" audit --file "$GITHUB_WORKSPACE/Cargo.lock" --deny yanked
+          cd "$GITHUB_WORKSPACE"
+          python3 .github/rustsec.py "$RUNNER_TEMP/$tool/cargo-audit"
+      - name: Open or reuse a lockfile-only pull request
+        id: patch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/rustsec-pr.sh
 
+  merge:
+    name: Verify the security patch and merge its exact commit
+    needs: rustsec
+    if: needs.rustsec.outputs.pr != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.rustsec.outputs.pr }}
+          HEAD_SHA: ${{ needs.rustsec.outputs.sha }}
+        run: bash .github/rustsec-merge.sh
+
+  monitor:
+    name: Check media engines and MCP clients
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !cancelled() }}
         with:
